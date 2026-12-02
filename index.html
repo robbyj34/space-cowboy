@@ -1816,6 +1816,8 @@ let GROUND_PAT = null;
 function groundPattern(c){ if (!GROUND_PAT) GROUND_PAT = c.createPattern(SPR.ground, 'repeat'); return GROUND_PAT; }
 // ---------- outfitter: banked coins, four mix-and-match slots, priced unlocks ----------
 // Coins are a currency only. They never count toward the run's score (bounty).
+// Pricing: a decent run banks about 36 coins (Robby, Dec 2). Common 100-200 = a few runs,
+// rare 450-600 = a couple of weeks of casual play, legendary 1,500-2,000 = a long-term goal.
 const TIERS_C = {
   common:    {name:'Common',    col:'#cbbd9f', bg:'rgba(203,189,159,.14)'},
   rare:      {name:'Rare',      col:'#7fd0ff', bg:'rgba(127,208,255,.14)'},
@@ -1825,15 +1827,15 @@ const TIERS_C = {
 // trail: [r,g,b] for the streak behind you; fx adds sparks; glow lights the rope.
 const LASSOS = [
   {id:'classic',  name:'Trail rope',   tier:'common',    price:0,    rope:'#e8c88a', trail:[255,236,190]},
-  {id:'crimson',  name:'Crimson',      tier:'common',    price:150,  rope:'#d8473a', trail:[255,120,100]},
-  {id:'midnight', name:'Midnight',     tier:'common',    price:150,  rope:'#4a5a9c', trail:[140,160,255]},
-  {id:'sage',     name:'Sagebrush',    tier:'common',    price:200,  rope:'#8fb77a', trail:[170,230,150]},
-  {id:'bone',     name:'Bone white',   tier:'common',    price:250,  rope:'#f3ead8', trail:[255,250,240]},
-  {id:'gold',     name:'Gold rush',    tier:'rare',      price:600,  rope:'#ffd166', trail:[255,209,102], fx:'spark', glow:'#ffd166'},
-  {id:'frost',    name:'Frostbite',    tier:'rare',      price:700,  rope:'#bfefff', trail:[170,235,255], fx:'frost', glow:'#9fe7ff'},
-  {id:'neon',     name:'Neon wire',    tier:'rare',      price:800,  rope:'#5dffd8', trail:[93,255,216],  fx:'spark', glow:'#5dffd8'},
-  {id:'fire',     name:'Hellfire',     tier:'legendary', price:2000, rope:'#ff7a2f', trail:[255,110,40],  fx:'fire',  glow:'#ff7a2f'},
-  {id:'rainbow',  name:'Cosmic rainbow', tier:'legendary', price:2500, rope:'rainbow', trail:'rainbow', fx:'spark', glow:'rainbow'},
+  {id:'crimson',  name:'Crimson',      tier:'common',    price:100,  rope:'#d8473a', trail:[255,120,100]},
+  {id:'midnight', name:'Midnight',     tier:'common',    price:120,  rope:'#4a5a9c', trail:[140,160,255]},
+  {id:'sage',     name:'Sagebrush',    tier:'common',    price:150,  rope:'#8fb77a', trail:[170,230,150]},
+  {id:'bone',     name:'Bone white',   tier:'common',    price:200,  rope:'#f3ead8', trail:[255,250,240]},
+  {id:'gold',     name:'Gold rush',    tier:'rare',      price:450,  rope:'#ffd166', trail:[255,209,102], fx:'spark', glow:'#ffd166'},
+  {id:'frost',    name:'Frostbite',    tier:'rare',      price:500,  rope:'#bfefff', trail:[170,235,255], fx:'frost', glow:'#9fe7ff'},
+  {id:'neon',     name:'Neon wire',    tier:'rare',      price:600,  rope:'#5dffd8', trail:[93,255,216],  fx:'spark', glow:'#5dffd8'},
+  {id:'fire',     name:'Hellfire',     tier:'legendary', price:1500, rope:'#ff7a2f', trail:[255,110,40],  fx:'fire',  glow:'#ff7a2f'},
+  {id:'rainbow',  name:'Cosmic rainbow', tier:'legendary', price:2000, rope:'rainbow', trail:'rainbow', fx:'spark', glow:'rainbow'},
   {id:'comet',    name:'Comet tail',   tier:'legendary', feat:{kind:'far', n:3000, text:'Roam 3,000 ly from home in one ride'}, rope:'#d6c8ff', trail:[196,176,255], fx:'comet', glow:'#b49cff'}
 ];
 // Art slots: the current art is the free starter in each. The planned unlocks
