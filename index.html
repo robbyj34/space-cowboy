@@ -1855,7 +1855,7 @@ const LASSOS = [
   {id:'neon',     name:'Neon wire',    tier:'rare',      price:600,  rope:'#5dffd8', trail:[93,255,216],  fx:'spark', glow:'#5dffd8'},
   {id:'fire',     name:'Hellfire',     tier:'legendary', price:1500, rope:'#ff7a2f', trail:[255,110,40],  fx:'fire',  glow:'#ff7a2f'},
   {id:'rainbow',  name:'Cosmic rainbow', tier:'legendary', price:2000, rope:'rainbow', trail:'rainbow', fx:'spark', glow:'rainbow'},
-  {id:'comet',    name:'Comet tail',   tier:'legendary', feat:{kind:'far', n:3000, text:'Roam 3,000 ly from home in one ride'}, rope:'#d6c8ff', trail:[196,176,255], fx:'comet', glow:'#b49cff'}
+  {id:'comet',    name:'Comet tail',   tier:'legendary', feat:{kind:'far', n:60000, text:'Roam 60,000 ly across all rides'}, rope:'#d6c8ff', trail:[196,176,255], fx:'comet', glow:'#b49cff'}
 ];
 // Art slots. Each horse, rider and hat is its own sprite, so any mix works.
 // Feats are won by doing something in a single ride.
@@ -1870,7 +1870,7 @@ const HORSES = [
   {id:'crystal',   name:'Crystal Steed',   tier:'rare',      price:600},
   {id:'unicorn',   name:'Cosmic Unicorn',  tier:'legendary', price:1500},
   {id:'nebula',    name:'Nebula Stallion', tier:'legendary', price:2000},
-  {id:'bone',      name:'Bone Rider',      tier:'legendary', feat:{kind:'bounty', n:1000, text:'Earn a 1,000 bounty in one ride'}}
+  {id:'bone',      name:'Bone Rider',      tier:'legendary', feat:{kind:'bounty', n:30000, text:'Earn 30,000 bounty across all rides'}}
 ];
 const RIDERS = [
   {id:'drifter',    name:'The Drifter',    tier:'common',    price:0},
@@ -1880,7 +1880,7 @@ const RIDERS = [
   {id:'bounty',     name:'Bounty Hunter',  tier:'rare',      price:450},
   {id:'tin',        name:'Tin Cowboy',     tier:'rare',      price:600},
   {id:'alien',      name:'Alien Outlaw',   tier:'legendary', price:1500},
-  {id:'stranger',   name:'The Stranger',   tier:'legendary', feat:{kind:'jobs', n:10, text:'Finish 10 jobs in one ride'}}
+  {id:'stranger',   name:'The Stranger',   tier:'legendary', feat:{kind:'jobs', n:150, text:'Finish 150 jobs across all rides'}}
 ];
 const HATS = [
   {id:'trail',    name:'Trail hat',      tier:'common',    price:0},
@@ -1892,7 +1892,7 @@ const HATS = [
   {id:'sheriff',  name:"Sheriff's hat",  tier:'rare',      price:600},
   {id:'bubble',   name:'Bubble helmet',  tier:'legendary', price:1500},
   {id:'saturn',   name:'Saturn hat',     tier:'legendary', price:2000},
-  {id:'gold',     name:'Golden Stetson', tier:'legendary', feat:{kind:'outlaws', n:10, text:'Shoot down 10 outlaws in one ride'}}
+  {id:'gold',     name:'Golden Stetson', tier:'legendary', feat:{kind:'outlaws', n:200, text:'Shoot down 200 outlaws across all rides'}}
 ];
 const SLOTS = {
   horse: {tab:'Horses', items:HORSES},
@@ -1973,17 +1973,21 @@ function ropeCore(c, s){
 const linePts = (x1, y1, x2, y2) => [{x:x1, y:y1}, {x:x2, y:y2}];
 const ellPts = (cx, cy, rx, ry, rot) => { const o = []; for (let i=0;i<=28;i++){ const a = i/28*TAU, x = Math.cos(a)*rx, y = Math.sin(a)*ry; o.push({x:cx + x*Math.cos(rot || 0) - y*Math.sin(rot || 0), y:cy + x*Math.sin(rot || 0) + y*Math.cos(rot || 0)}); } return o; };
 
-// feats: some legendaries are won, not bought. Checked when a ride ends.
+// feats: some legendaries are won, not bought. They're long-term goals: totals across
+// every ride, kept in scf_life and added up when a ride ends (Robby, Dec 3).
+const LIFE = Object.assign({far:0, bounty:0, jobs:0, outlaws:0, rides:0}, store.get('scf_life', {}));
 function checkFeats(){
+  LIFE.far += Math.floor(G.far); LIFE.bounty += G.gold; LIFE.jobs += G.tasksDone; LIFE.outlaws += G.shotDown; LIFE.rides++;
+  store.set('scf_life', LIFE);
   const got = [];
   for (const k of SLOT_KEYS) for (const it of SLOTS[k].items){
     if (!it.feat || OWN[k].includes(it.id)) continue;
-    const v = ({far:G.far, bounty:G.gold, jobs:G.tasksDone, outlaws:G.shotDown})[it.feat.kind] || 0;
-    if (v >= it.feat.n){ OWN[k].push(it.id); got.push(it.name); }
+    if ((LIFE[it.feat.kind] || 0) >= it.feat.n){ OWN[k].push(it.id); got.push(it.name); }
   }
   if (got.length) saveOwn();
   return got;
 }
+const featProgress = it => `${fmt(Math.min(LIFE[it.feat.kind] || 0, it.feat.n))} / ${fmt(it.feat.n)}`;
 
 // ---------- the outfitter screen ----------
 const shopEl = $('shop');
@@ -1998,7 +2002,7 @@ function closeShop(){ shopOpen = false; hide(shopEl); refreshTitle(); refreshOve
 function priceText(it, slot){
   if (it.soon) return 'Art on the way';
   if (OWN[slot].includes(it.id)) return EQ[slot] === it.id ? 'Wearing' : 'Owned';
-  if (it.feat) return it.feat.text;
+  if (it.feat) return `${it.feat.text} · ${featProgress(it)}`;
   return shopArm === slot + ':' + it.id ? `Tap again: ${fmt(it.price)}` : fmt(it.price);
 }
 function buildShop(){
