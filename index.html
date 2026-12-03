@@ -493,14 +493,22 @@ function genChunk(cx, cy){
   };
   const spot = (r) => { for (let i=0;i<14;i++){ const x = ox + rnd()*CH, y = oy + rnd()*CH; if (ok(x, y, r)){ placed.push({x, y, r}); return {x, y}; } } return null; };
   // a small moon now and then: somewhere to rest, refuel and meet the locals
-  if (rnd() < 0.36){
-    const r = 55 + rnd()*60, p = spot(r*2.3);
-    if (p){
-      const m = makeMoon(p.x, p.y, r, GAL[regionMix(p.x, p.y).dom], rnd, key + ':m', key);
-      if (rnd() < 0.4){ m.alien = makeAlien(rnd); if (G.doneAliens.has(m.id)) m.alien.done = true; }
-      m.vesc = moonVesc(m);
-      if (!G.moons.some(o => o.id === m.id)){ G.moons.push(m); clearMoonArea(m); }
+  // a patch remembers its moon (or that it had none), so flying away and back never moves or loses one
+  const memo = G.moonMemo.get(key), roll = rnd() < 0.36;
+  if (memo !== undefined){
+    if (memo){ placed.push({x:memo.x, y:memo.y, r:memo.r*2.3}); if (!G.moons.includes(memo)){ G.moons.push(memo); clearMoonArea(memo); } }
+  } else {
+    let m = null;
+    if (roll){
+      const r = 55 + rnd()*60, p = spot(r*2.3);
+      if (p){
+        m = makeMoon(p.x, p.y, r, GAL[regionMix(p.x, p.y).dom], rnd, key + ':m', key);
+        if (rnd() < 0.4){ m.alien = makeAlien(rnd); if (G.doneAliens.has(m.id)) m.alien.done = true; }
+        m.vesc = moonVesc(m);
+        if (!G.moons.some(o => o.id === m.id)){ G.moons.push(m); clearMoonArea(m); }
+      }
     }
+    G.moonMemo.set(key, m);
   }
   // hooks: the bread and butter of getting around
   const hooks = [];
@@ -613,7 +621,7 @@ const isOpen = el => !el.classList.contains('hidden');
 let G = null;
 const CS = 1.15;
 function newRun(){
-  G = {state:'title', t:0, runT:0, seed:(Math.random()*1e9)|0, chunks:new Map(), moons:[], ropeables:[], hazards:[], coins:[], fuels:[],
+  G = {state:'title', t:0, runT:0, seed:(Math.random()*1e9)|0, chunks:new Map(), moonMemo:new Map(), moons:[], ropeables:[], hazards:[], coins:[], fuels:[],
        items:[], outlaws:[], strays:[], bullets:[], comets:[], particles:[], floaters:[], rings:[], taken:new Set(), doneAliens:new Set(), tasks:[],
        gold:0, coinsRun:0, chain:0, ropes:0, tasksDone:0, caught:0, far:0, wanted:1, huntT:30, cometT:rand(9,14),
        cam:{x:0, y:0, z:1.12, rot:0}, shake:0, hitstop:0, banner:null, pop:null, regionIdx:0, taskT:{local:5, stray:14},
@@ -641,7 +649,12 @@ function orientTarget(){
   const P = G.player; let fx, fy, ux = 0, uy = -1, keep = false;
   if (P.mode === 'moon'){
     ux = Math.cos(P.theta); uy = Math.sin(P.theta); fx = -uy*P.dir; fy = ux*P.dir;
-  } else if ((P.mode === 'rope' || P.mode === 'pull' || P.mode === 'tow') && P.rope){
+  } else if (P.mode === 'tow' && P.rope){
+    // riding a comet: face along its path, upright on screen, and never mirror mid-ride
+    const e = P.rope.e, r = P.rope, ca = Math.atan2(e.vy, e.vx);
+    if (r.mir === undefined) r.mir = Math.abs(Math.cos(ca)) < 0.5 ? (P.mir >= 0 ? 1 : -1) : (Math.cos(ca) >= 0 ? 1 : -1);
+    return {fa:ca + (r.sw || 0)*0.5*r.mir, mir:r.mir};
+  } else if ((P.mode === 'rope' || P.mode === 'pull') && P.rope){
     const e = P.rope.e, dx = e.x - P.x, dy = e.y - P.y, d = Math.hypot(dx, dy) || 1;
     ux = dx/d; uy = dy/d;
     if (Math.hypot(P.vx, P.vy) > 40){ fx = P.vx; fy = P.vy; } else { fx = -uy; fy = ux; }
@@ -971,6 +984,16 @@ function updateTasks(dt){
       if (r < 0.36) addTreasure(); else if (r < 0.7) addBounty(); else addStrayJob();
     }
   }
+  // an alien's errand lapses once you roam too far from where it points; land there again and they'll ask again
+  for (const t of G.tasks.slice()){
+    if (t.kind !== 'fetch' && t.kind !== 'return') continue;
+    const g = taskTarget(t);
+    if (Math.hypot(g.x - P.x, g.y - P.y) > ALIEN_DROP){
+      G.tasks = G.tasks.filter(x => x !== t); G.items = G.items.filter(x => x !== t.ent);
+      if (P.carry === t) P.carry = G.tasks.find(x => x.kind === 'return') || null;
+      popMsg(`Too far from ${t.alien}. Job dropped`);
+    }
+  }
   for (const t of G.tasks.slice()){
     if (!LOCAL_JOBS.includes(t.kind)) continue;
     const e = t.ent;
@@ -981,7 +1004,7 @@ function updateTasks(dt){
     }
   }
 }
-const LOCAL_JOBS = ['treasure', 'bounty', 'stray'], JOB_SHOW = 1600, JOB_DROP = 3400;
+const LOCAL_JOBS = ['treasure', 'bounty', 'stray'], JOB_SHOW = 1600, JOB_DROP = 3400, ALIEN_DROP = 4500;
 // alien jobs stay pinned once taken; local jobs only show while you're near them
 function jobShown(t){ if (!LOCAL_JOBS.includes(t.kind)) return true; const e = t.ent, P = G.player; return Math.hypot(e.x - P.x, e.y - P.y) <= JOB_SHOW; }
 
@@ -1063,13 +1086,13 @@ function stepPlayer(dt){
   }
   if (P.mode === 'tow'){
     const e = P.rope.e, r = P.rope, cs = Math.hypot(e.vx, e.vy) || 1, bx = -e.vx/cs, by = -e.vy/cs;
-    r.held += dt;
+    r.held = (r.held || 0) + dt;
     r.L = Math.max(TOW_L, r.L - 320*dt);
-    // the rope swings side to side behind the comet like anything dragged at speed
-    r.sw = Math.sin(r.held*2.7)*0.26 + Math.sin(r.held*6.3 + 1)*0.06;
+    // ride straight down the comet's wake with one slow, gentle sway that eases in
+    r.sw = Math.sin(r.held*1.9)*0.13*Math.min(1, r.held/0.8);
     const ca = Math.cos(r.sw), sa = Math.sin(r.sw);
-    const tx = e.x + (bx*ca - by*sa)*r.L, ty = e.y + (by*ca + bx*sa)*r.L, k = Math.min(1, 7*dt)/Math.max(dt, 1e-4);
-    P.vx = e.vx + (tx - P.x)*k*0.9; P.vy = e.vy + (ty - P.y)*k*0.9;
+    const tx = e.x + (bx*ca - by*sa)*r.L, ty = e.y + (by*ca + bx*sa)*r.L, k = Math.min(1, 6*dt)/Math.max(dt, 1e-4);
+    P.vx = e.vx + (tx - P.x)*k; P.vy = e.vy + (ty - P.y)*k;
     if (r.held >= TOW_HOLD){
       floater(P.x, P.y - 40, 'Lost my grip!', '#ffe08a', 14);
       letGo(); if (ropePtr !== null) ropePtr = null;
