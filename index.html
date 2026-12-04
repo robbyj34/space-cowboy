@@ -798,77 +798,33 @@ function updateCamera(dt){
   } else {
     let lx = P.vx*0.5, ly = P.vy*0.5; const l = Math.hypot(lx, ly);
     if (l > 300){ lx *= 300/l; ly *= 300/l; }
-    tx = P.x + lx; ty = P.y + ly;
+    // the look-ahead swings round gradually, so a hard turn or a sudden boost doesn't yank the view
+    if (c.lx === undefined || title){ c.lx = lx; c.ly = ly; }
+    const lk = 1 - Math.exp(-4*dt); c.lx += (lx - c.lx)*lk; c.ly += (ly - c.ly)*lk;
+    tx = P.x + c.lx; ty = P.y + c.ly;
     if (P.rope && P.mode === 'rope'){ tx += (P.rope.e.x - P.x)*0.18; ty += (P.rope.e.y - P.y)*0.18; }
     // pull out further at speed, and further still when crossing the narrow width of a phone
-    const hf = sp > 1 ? Math.abs(Math.cos(c.rot)*P.vx - Math.sin(c.rot)*P.vy)/sp : 0;
+    // (which way you're heading is read off the smoothed look-ahead, so a quick turn doesn't pump the zoom;
+    // it pulls out quickly when you speed up and settles back in slowly)
+    const ll = Math.hypot(c.lx, c.ly), hf = ll > 1 ? Math.abs(Math.cos(c.rot)*c.lx - Math.sin(c.rot)*c.ly)/ll : 0;
     tz = 1.0 - (0.3 + 0.12*hf)*smooth(150, 650, sp);
-    if (!title){ const f = frameFocus(tx, ty, tz, dt); tx = f.x; ty = f.y; tz = f.z; }
+    if (!title) tz = showdownZoom(tz, dt);
   }
-  const k = 1 - Math.exp(-3.6*dt);
+  // in flight the look-ahead is already smoothed, so the camera can stay tight on it; on a moon it glides
+  const k = 1 - Math.exp(-(P.mode === 'moon' || title ? 3.6 : 6)*dt);
   c.x += (tx - c.x)*k; c.y += (ty - c.y)*k;
-  c.z += (tz - c.z)*(1 - Math.exp(-(tz < c.z ? 2.2 : 1.5)*dt));
+  c.z += (tz - c.z)*(1 - Math.exp(-(tz < c.z ? 2.4 : 1.0)*dt));
   if (!title) keepInFrame();
 }
-// group framing: a nearby boss, outlaw, drone or job item pulls the camera part way toward it (pan first),
-// then zooms out only as far as needed to fit both, never past CAM_ZMIN so the rider stays a good size.
-// Things join the frame when close and leave a little further out, so it doesn't flicker at the edge.
-const CAM_ZMIN = 0.56, CAM_PX = 0.27, CAM_PU = 0.23, CAM_PD = 0.12, CAM_TX = 0.42, CAM_TY = 0.38;
-function camFocusList(){
-  const P = G.player, out = [];
-  const add = (e, enter, leave, w) => {
-    if (!e || e.dead) return; const d = Math.hypot(e.x - P.x, e.y - P.y);
-    if (d < (e.camIn ? leave : enter)){ e.camIn = true; out.push({e, d, w}); } else e.camIn = false;
-  };
-  for (const o of G.outlaws) add(o, o.kind === 'bounty' ? 900 : 620, o.kind === 'bounty' ? 1150 : 820, o.kind === 'bounty' ? 0 : 1);
-  for (const o of G.drones) add(o, 520, 720, 2);
-  for (const e of G.strays) if (e.task && !e.towed) add(e, 480, 650, 3);
-  for (const it of G.items) if (it.task) add(it, 480, 650, 3);
-  if (G.coach && G.coach.parked === undefined) add(G.coach, 600, 800, 2);
-  out.sort((a, b) => a.w - b.w || a.d - b.d);
-  return out.slice(0, 3);
-}
-// the widest camera position (along one screen axis) that still fits the rider's safe zone and every target
-function camAxis(ts, pref, s, pLo, pHi, tHalf){
-  let lo = -pLo/s, hi = pHi/s;
-  for (const t of ts){ lo = Math.max(lo, t - tHalf/s); hi = Math.min(hi, t + tHalf/s); }
-  return lo <= hi ? clamp(pref, lo, hi) : null;
-}
-// the framed view fades in and out over about half a second, so a target arriving or leaving never snaps the camera
-function frameFocus(tx, ty, tz, dt){
-  const P = G.player, c = G.cam, L = camFocusList();
-  const co = Math.cos(c.rot), si = Math.sin(c.rot);
-  c.f = c.f || 0; c.f += ((L.length ? 1 : 0) - c.f)*(1 - Math.exp(-3*dt));
-  if (L.length){
-    // the framed spot itself glides too, so a second outlaw joining or one swinging past doesn't tug the view
-    const r = frameRaw(L, tx, ty, tz, co, si), k = c.fx === undefined || c.f < 0.05 ? 1 : 1 - Math.exp(-4*dt);
-    c.fx = c.fx === undefined || k === 1 ? r.x : c.fx + (r.x - c.fx)*k; c.fy = c.fy === undefined || k === 1 ? r.y : c.fy + (r.y - c.fy)*k; c.fz = c.fz === undefined || k === 1 ? r.z : c.fz + (r.z - c.fz)*k;
-  }
-  if (c.f < 0.002 || c.fx === undefined) return {x:tx, y:ty, z:tz};
-  // blend in the rider's own frame (so the blend follows the rider, not a spot left behind)
-  const ldx = tx - P.x, ldy = ty - P.y, px = co*ldx - si*ldy, py = si*ldx + co*ldy, f = c.f;
-  const bx = px + (c.fx - px)*f, by = py + (c.fy - py)*f;
-  return {x:P.x + co*bx + si*by, y:P.y - si*bx + co*by, z:tz + (Math.min(tz, c.fz) - tz)*f};
-}
-function frameRaw(L, tx, ty, tz, co, si){
-  const P = G.player;
-  const xs = L.map(f => co*(f.e.x - P.x) - si*(f.e.y - P.y)), ys = L.map(f => si*(f.e.x - P.x) + co*(f.e.y - P.y));
-  const ldx = tx - P.x, ldy = ty - P.y, px = co*ldx - si*ldy, py = si*ldx + co*ldy;
-  const fit = s => { const x = camAxis(xs, px, s, W*CAM_PX, W*CAM_PX, W*CAM_TX), y = camAxis(ys, py, s, H*CAM_PD, H*CAM_PU, H*CAM_TY); return x === null || y === null ? null : {x, y}; };
-  // largest zoom (closest view) that fits, searched between the normal zoom and the floor
-  let zHi = tz, zLo = Math.min(tz, CAM_ZMIN), best = fit(BASE*zHi), z = zHi;
-  if (!best){
-    const fl = fit(BASE*zLo);
-    if (!fl){
-      // can't fit it all: zoom to the floor and lean as far toward the targets as the rider's safe zone allows
-      const s = BASE*zLo, mx = xs.reduce((a, b) => a + b, 0)/xs.length, my = ys.reduce((a, b) => a + b, 0)/ys.length;
-      best = {x:clamp(mx, -W*CAM_PX/s, W*CAM_PX/s), y:clamp(my, -H*CAM_PD/s, H*CAM_PU/s)}; z = zLo;
-    } else {
-      best = fl; z = zLo;
-      for (let i=0;i<12;i++){ const m = (zLo + zHi)/2, r = fit(BASE*m); if (r){ zLo = m; best = r; z = m; } else zHi = m; }
-    }
-  }
-  return {x:best.x, y:best.y, z};
+// the showdown is the one time the camera changes on its own: while the boss is on you it eases out to the
+// same wide view you get at full speed, holds it steady for the whole fight, and eases back once he's done.
+// No pans and nothing else pulls the view, so the space ahead of you is always the camera's first job.
+const SHOW_Z = 0.6;
+function showdownZoom(tz, dt){
+  const P = G.player, c = G.cam;
+  const on = G.state === 'playing' && G.outlaws.some(o => o.kind === 'bounty' && !o.dead && (o.engaged || o.dazed > 0) && Math.hypot(o.x - P.x, o.y - P.y) < 900);
+  c.sd = (c.sd || 0) + ((on ? 1 : 0) - (c.sd || 0))*(1 - Math.exp(-1.5*dt));
+  return tz + (Math.min(tz, SHOW_Z) - tz)*c.sd;
 }
 // keep the cowboy out from under a thumb at the bottom and away from the side edges
 function keepInFrame(){
@@ -1233,10 +1189,11 @@ function stepPlayer(dt){
     const e = P.rope.e, r = P.rope, cs = Math.hypot(e.vx, e.vy) || 1, bx = -e.vx/cs, by = -e.vy/cs;
     r.held = (r.held || 0) + dt;
     r.L = Math.max(TOW_L, r.L - 320*dt);
-    // ride straight down the comet's wake with one slow, gentle sway that eases in
+    // ride dead centre in the comet's wake, the lane it has just cleared: the rider's body (not the
+    // hooves) sits on the comet's line, and the gentle sway only tilts you, it never moves you off the line
     r.sw = Math.sin(r.held*1.9)*0.13*Math.min(1, r.held/0.8);
-    const ca = Math.cos(r.sw), sa = Math.sin(r.sw);
-    const tx = e.x + (bx*ca - by*sa)*r.L, ty = e.y + (by*ca + bx*sa)*r.L, k = Math.min(1, 6*dt)/Math.max(dt, 1e-4);
+    const u = upOf(P);
+    const tx = e.x + bx*r.L - u.x*19, ty = e.y + by*r.L - u.y*19, k = Math.min(1, 6*dt)/Math.max(dt, 1e-4);
     P.vx = e.vx + (tx - P.x)*k; P.vy = e.vy + (ty - P.y)*k;
     if (r.held >= TOW_HOLD){
       floater(P.x, P.y - 40, 'Lost my grip!', '#ffe08a', 14);
@@ -1309,6 +1266,22 @@ function stepWorld(dt){
   }
   G.comets = G.comets.filter(c => !c.dead || (P.rope && P.rope.e === c));
   // outlaws: bounties run, hunters circle and shoot
+  // a gang near you spreads out evenly around you instead of bunching up on one side
+  const gang = G.state === 'playing' ? G.outlaws.filter(o => o.kind === 'hunter' && !o.target && !o.dead && !o.roped && Math.hypot(o.x - P.x, o.y - P.y) < 900) : [];
+  for (const o of G.outlaws) o.slot = null;
+  if (gang.length >= 2){
+    const n = gang.length, gap = TAU/n, co = Math.cos(G.cam.rot), si = Math.sin(G.cam.rot);
+    // slots are laid out in screen terms: the ring is squashed to fit the phone's narrow width, so the posse stays where you can see it
+    for (const o of gang){ const dx = o.x - P.x, dy = o.y - P.y; o.ang = Math.atan2(si*dx + co*dy, co*dx - si*dy); }
+    gang.sort((a, b) => a.ang - b.ang);
+    // keep their order round you and spin the evenly spaced slots to wherever they already are
+    let sx = 0, sy = 0; gang.forEach((o, i) => { sx += Math.cos(o.ang - i*gap); sy += Math.sin(o.ang - i*gap); });
+    const base = Math.atan2(sy, sx);
+    const rx = Math.min(330, 0.78*W/2/camScale()), ry = 330;
+    gang.forEach((o, i) => { const a = base + i*gap, lx = Math.cos(a)*rx, ly = Math.sin(a)*ry; o.slot = {x:P.x + co*lx + si*ly, y:P.y - si*lx + co*ly}; });
+  }
+  // and they take turns firing, closer together as the frontier gets meaner
+  G.volleyT = Math.max(0, (G.volleyT || 0) - dt);
   for (const o of G.outlaws){
     if (o.pulse > 0) o.pulse = Math.max(0, o.pulse - dt*2.2);
     if (o.target && o.target !== G.coach) o.target = null;
@@ -1323,6 +1296,10 @@ function stepWorld(dt){
       if (live && o.engaged){ const radial = d > 340 ? 1 : d < 260 ? -1 : 0, tw = d > 420 ? 0.2 : 1; tx = dx/d*radial + (-dy/d)*o.side*tw; ty = dy/d*radial + (dx/d)*o.side*tw; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
         const ps = Math.hypot(P.vx, P.vy); max = d > 380 ? Math.max(175, ps*1.05 + (d - 380)*0.6) : 175; }
       else { o.wt -= dt; if (o.wt <= 0){ o.wa = rand(0,TAU); o.wt = rand(2,5); } tx = Math.cos(o.wa); ty = Math.sin(o.wa); max = 70; }
+    } else if (o.slot){
+      // flanking: head for your own slot in the ring round the rider, easing off as you arrive
+      const ex = o.slot.x - o.x, ey = o.slot.y - o.y, ed = Math.hypot(ex, ey) || 1;
+      tx = ex/ed; ty = ey/ed; max = Math.min(200, ed*2.5);
     } else {
       const radial = d > 330 ? 1 : -0.7;
       tx = dx/d*radial + (-dy/d)*0.9*o.side; ty = dy/d*radial + (dx/d)*0.9*o.side;
@@ -1343,8 +1320,9 @@ function stepWorld(dt){
     }
     if (o.kind === 'bounty'){ stepBoss(o, dt, d, dx, dy, live && !o.roped); continue; }
     o.fireT -= dt;
-    if (live && !o.roped && o.fireT <= 0 && d < 640 && onScreen(o.x, o.y, -20)){
+    if (live && !o.roped && o.fireT <= 0 && d < 640 && onScreen(o.x, o.y, -20) && G.volleyT <= 0){
       o.fireT = rand(1.8, 2.8)*(1 - 0.3*diff());
+      G.volleyT = 1.0 - 0.65*diff();
       const bs = 250 + diff()*80;
       G.bullets.push({x:o.x + dx/d*24, y:o.y + dy/d*24, vx:dx/d*bs + o.vx*0.3, vy:dy/d*bs + o.vy*0.3, life:4, r:8});
       sfx('pew');
@@ -2958,8 +2936,19 @@ function stepDrones(dt){
   for (const o of G.drones){
     if (o.pulse > 0) o.pulse = Math.max(0, o.pulse - dt*2.2);
     const dx = P.x - o.x, dy = P.y - o.y, d = Math.hypot(dx, dy) || 1;
-    let tx = dx/d, ty = dy/d, max = 270;
-    if (o.cool > 0){ o.cool -= dt; tx = -tx; ty = -ty; max = 200; }
+    // it shadows you at a distance, and the moment you rope something it dives for the middle of the line
+    const line = P.towed ? P.towed.e : (P.rope && (P.mode === 'rope' || P.mode === 'pull' || P.mode === 'tow')) ? P.rope.e : null;
+    let tx, ty, max;
+    if (line && live){
+      const ax = (P.x + line.x)/2 + ((P.vx || 0) + (line.vx || 0))*0.15, ay = (P.y + line.y)/2 + ((P.vy || 0) + (line.vy || 0))*0.15;
+      const lx = ax - o.x, ly = ay - o.y, ld = Math.hypot(lx, ly) || 1;
+      tx = lx/ld; ty = ly/ld; max = 330; o.dive = true;
+    } else {
+      const radial = d > 340 ? 1 : d < 260 ? -1 : 0;
+      tx = dx/d*radial + (-dy/d)*0.6; ty = dy/d*radial + (dx/d)*0.6;
+      const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l; max = d > 600 ? 300 : 210; o.dive = false;
+    }
+    if (o.cool > 0){ o.cool -= dt; tx = -dx/d; ty = -dy/d; max = 200; }
     tx += Math.sin(G.t*3 + o.ph)*0.35*(-dy/d); ty += Math.sin(G.t*3 + o.ph)*0.35*(dx/d);
     const k = 1 - Math.exp(-2*dt); o.vx += (tx*max - o.vx)*k; o.vy += (ty*max - o.vy)*k;
     o.x += o.vx*dt; o.y += o.vy*dt;
