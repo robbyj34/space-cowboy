@@ -901,7 +901,9 @@ function jumpToward(sx, sy){
 }
 function attach(e){
   const P = G.player;
-  if (P.mode === 'moon'){ const n = leaveMoon(); P.vx += n.x*60; P.vy += n.y*60; }
+  // a hook or a comet lifts you off the moon; anything else you rope gets reeled in while you stand there
+  let fromMoon = null;
+  if (P.mode === 'moon' && (e.fixed || e.type === 'comet')){ fromMoon = leaveMoon(); P.vx += fromMoon.x*60; P.vy += fromMoon.y*60; }
   if (P.rope) unrope(P.rope.e);
   const d = Math.hypot(e.x - P.x, e.y - P.y);
   P.rope = {e, L:clamp(d, 70, RANGE + 40), s:1, t:0};
@@ -912,6 +914,14 @@ function attach(e){
     P.mode = 'rope';
     const dx = P.x - e.x, dy = P.y - e.y;
     P.rope.s = (dx*P.vy - dy*P.vx) >= 0 ? 1 : -1;
+    if (fromMoon){
+      // swinging off a moon always starts the way that carries you up and away from it,
+      // so the arc never dips back into the ground you just left
+      const dd = Math.hypot(dx, dy) || 1, tx = -dy/dd, ty = dx/dd, up = tx*fromMoon.x + ty*fromMoon.y;
+      if (Math.abs(up) > 0.15) P.rope.s = up > 0 ? 1 : -1;
+      const vt = P.vx*tx + P.vy*ty, want = P.rope.s*SWING_MIN;
+      P.vx += tx*(want - vt); P.vy += ty*(want - vt);
+    }
     sfx('rope');
   } else if (e.type === 'steer' || e.type === 'astro'){
     // big catches come to you on the line
@@ -1511,7 +1521,8 @@ function stepPickups(){
     }
   }
   G.items = G.items.filter(it => !it.got);
-  if (P.mode === 'moon') return;
+  // a moon is cover, not armor: bullets still reach you there, but the moon itself stops them
+  if (P.mode === 'moon'){ for (const bl of G.bullets) if (Math.hypot(bl.x - b.x, bl.y - b.y) < 16){ die('shot'); return; } return; }
   const sp = Math.hypot(P.vx, P.vy);
   for (const h of G.hazards){
     if (h.gone) continue;
@@ -1643,10 +1654,34 @@ function tooFar(e){
   const b = bodyC(), dx = e.x - b.x, dy = e.y - b.y, d = Math.hypot(dx, dy) || 1;
   G.fizzle = {t:0, x:b.x, y:b.y, dx:dx/d, dy:dy/d}; sfx('miss');
 }
+function moonTap(sx, sy){
+  const P = G.player, m = P.moon, s = camScale(), h = handPoint(), n = {x:Math.cos(P.theta), y:Math.sin(P.theta)};
+  // only a direct tap counts, and only on something you could actually hit or reach
+  let sh = null;
+  for (const e of shootables()){
+    const ds = sDist(e, sx, sy);
+    if (ds < 30 + e.r*s && Math.hypot(e.x - h.x, e.y - h.y) <= GUN.speed*GUN.life + e.r && (!sh || ds < sh.ds)) sh = {e, ds};
+  }
+  if (sh){ fire(sx, sy, sh.e); return 'tap'; }
+  const loot = pickLoot(sx, sy);
+  if (loot && loot.inRange && !P.reel && loot.ds < 44 + loot.e.r*s){ reelIn(loot.e); return 'tap'; }
+  let rt = null;
+  for (const e of G.ropeables.concat(G.comets, G.strays.filter(o => !o.towed), G.outlaws.filter(o => o.dazed > 0 && !o.towed))){
+    if (e.dead) continue;
+    const ds = sDist(e, sx, sy);
+    if (ds >= 44 + e.r*s || Math.hypot(e.x - P.x, e.y - P.y) > RANGE + e.r) continue;
+    // a line to anything below your own horizon would run through the moon
+    if ((e.x - m.x)*n.x + (e.y - m.y)*n.y < m.r + 6) continue;
+    if (!rt || ds < rt.ds) rt = {e, ds};
+  }
+  if (rt){ attach(rt.e); return rt.e.fixed || rt.e.type === 'comet' ? 'rope' : 'tap'; }
+  jumpToward(sx, sy); return 'tap';
+}
 function tapAt(sx, sy){
   const P = G.player;
-  // on a moon the only move is a jump
-  if (P.mode === 'moon'){ jumpToward(sx, sy); return 'tap'; }
+  // on a moon: a tap right on a threat shoots it, a tap on something within reach ropes it,
+  // and anything else jumps. No aim help here, so a near miss is always a jump.
+  if (P.mode === 'moon') return moonTap(sx, sy);
   const loot = pickLoot(sx, sy), sh = pickShootable(sx, sy), rt = pickTarget(sx, sy);
   if (sh && (!loot || sh.ds < loot.ds) && (!rt || sh.ds <= rt.ds)){ fire(sx, sy, sh.e); return 'tap'; }
   if (loot){ if (!loot.inRange){ tooFar(loot.e); return 'tap'; } if (!P.reel){ reelIn(loot.e); return 'tap'; } }
