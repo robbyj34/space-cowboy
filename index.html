@@ -721,7 +721,7 @@ const isOpen = el => !el.classList.contains('hidden');
 let G = null;
 const CS = 1.15;
 function newRun(){
-  G = {state:'title', t:0, runT:0, seed:(Math.random()*1e9)|0, chunks:new Map(), moonMemo:new Map(), holeMemo:new Map(), holes:[], drones:[], props:[], storm:null, stormT:rand(70, 100), droneT:rand(40, 70), landed:new Set(), offer:null, coach:null, rival:null, boardCoins:0, boardMsg:[], moons:[], ropeables:[], hazards:[], coins:[], fuels:[],
+  G = {state:'title', t:0, runT:0, seed:(Math.random()*1e9)|0, chunks:new Map(), moonMemo:new Map(), holeMemo:new Map(), holes:[], drones:[], props:[], storm:null, stormT:rand(70, 100), droneT:rand(20, 35), landed:new Set(), offer:null, coach:null, rival:null, boardCoins:0, boardMsg:[], moons:[], ropeables:[], hazards:[], coins:[], fuels:[],
        items:[], outlaws:[], strays:[], bullets:[], comets:[], particles:[], floaters:[], rings:[], taken:new Set(), doneAliens:new Set(), tasks:[],
        gold:0, coinsRun:0, ropes:0, tasksDone:0, caught:0, far:0, huntT:30, seen:new Set(), explored:0, cometT:rand(9,14),
        cam:{x:0, y:0, z:1.12, rot:0}, shake:0, hitstop:0, banner:null, pop:null, regionIdx:0, taskT:{local:5, stray:14}, bossT:rand(80, 110),
@@ -780,7 +780,12 @@ function floater(x, y, text, color, size){
   const n = G.floaters.filter(f => f.t < 0.6 && Math.abs(f.x - x) < 120 && Math.abs(f.y - y) < 60).length;
   G.floaters.push({x, y, text, color:color || '#ffd166', size:size || 15, t:0, dy:-n*20});
 }
-function popMsg(text, color){ G.pop = {text, t:0, color:color || '#ffd166'}; }
+// a job's pay message is kept on screen for a moment: anything that pops up right behind it waits its turn
+function popMsg(text, color, keep){
+  const p = {text, t:0, color:color || '#ffd166', keep:!!keep};
+  if (G.pop && G.pop.keep && G.pop.t < 1.6 && G.pop.text !== text){ (G.popQ = G.popQ || []).push(p); return; }
+  G.pop = p;
+}
 function addShake(a){ if (SET.shake) G.shake = Math.max(G.shake, a); }
 
 // ---------- camera ----------
@@ -1077,7 +1082,7 @@ function completeTask(t, text){
   G.gold += t.reward; G.tasksDone++;
   G.tasks = G.tasks.filter(x => x !== t);
   if (LOCAL_JOBS.includes(t.kind)) G.taskT.local = rand(16, 28);
-  popMsg(`${text} +${t.reward}`); sfx('task'); buzz([15,40,15]);
+  popMsg(`${text} +${t.reward}`, null, true); sfx('task'); buzz([15,40,15]);
   if (t.npcMoon && t.npcMoon.npc) t.npcMoon.npc.away = false;
   boardTick('jobs', 1);
 }
@@ -1587,8 +1592,9 @@ function step(dt){
   if (G.coinT > 0) G.coinT -= dt;
   if (G.flash > 0) G.flash -= dt;
   if (G.shake > 0) G.shake = Math.max(0, G.shake - dt*40);
-  if (G.banner){ G.banner.t += dt; if (G.banner.t > 2.8) G.banner = null; }
+  if (G.banner){ G.banner.t += dt; if (G.banner.t > 3.4) G.banner = null; }
   if (G.pop){ G.pop.t += dt; if (G.pop.t > 2.4) G.pop = null; }
+  if (G.popQ && G.popQ.length && (!G.pop || (G.pop.keep && G.pop.t > 1.6))) G.pop = G.popQ.shift();
 }
 function hoofPoints(P){
   return [cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, -10, -1, 1), cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, 11, -1, 1)];
@@ -2570,6 +2576,8 @@ function moonArrive(m){
   if (race && G.rival && (G.rival.state === 'fly' || G.rival.state === 'count')){
     G.rival.state = 'lost'; G.rival.t = 0;
     completeTask(race, `You beat ${race.who}!`); boardTick('race', 1);
+    raceFinale(true, m, race);
+    return; // let the win have the screen: no job offer over the banner
   }
   if (G.state === 'playing' && !G.offer){
     const o = moonJobCount() >= 3 ? null : offerFor(m);
@@ -2804,6 +2812,21 @@ function bossHit(o, s){
   } else if (half && o.hp <= o.max/2) popMsg(`${o.name} is mad now!`, '#ff9b7a');
 }
 // the race: your rival flies straight at the far moon, steering round anything in the way
+// the finish: a big banner, fireworks over the finish moon, and a word from your rival when they get there
+const RIVAL_LOSE = ['Well I’ll be. Nice ridin’!', 'Beginner’s luck, partner!', 'Rematch next time!'];
+const RIVAL_WIN = ['Too slow, partner!', 'Eat my stardust!', 'Better luck next time!'];
+function raceFinale(won, m, t){
+  const R = G.rival, P = G.player;
+  G.banner = won ? {title:'You won the race!', sub:`+${t.reward} ★`, col:'#ffd166', t:0} : {title:`${t.who} won the race`, sub:'Better luck next time', col:'#ff9b7a', t:0};
+  if (won){
+    G.pop = null;
+    for (let i=0;i<5;i++) G.rings.push({x:m.x, y:m.y, t:-i*0.12, max:0.9, r0:m.r, r1:m.r + 160 + i*40, col:i % 2 ? '255,122,208' : '255,209,102'});
+    for (const col of ['#ffd166', '#ff7ad0', '#9ff0ff', '#ffffff']) burst(P.x, P.y, col, 18, 260);
+    floater(P.x, P.y - 60, `+${t.reward} ★`, '#ffd166', 22);
+    G.flash = 0.25; addShake(4); buzz([20,40,20,40,40]);
+  } else { sfx('fail'); burst(m.x, m.y, '#ff7ad0', 20, 200); }
+  if (R){ const say = won ? RIVAL_LOSE : RIVAL_WIN; R.say = say[Math.floor(Math.random()*say.length)]; R.sayT = won ? 0 : 3.5; R.sayWait = won; }
+}
 function steerAround(o, tx, ty, V, dt, skip){
   let dx = tx - o.x, dy = ty - o.y; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
   for (const m of G.moons){
@@ -2818,6 +2841,7 @@ function steerAround(o, tx, ty, V, dt, skip){
 }
 function stepRace(dt){
   const R = G.rival; if (!R) return;
+  if (R.sayT > 0) R.sayT -= dt;
   const t = G.tasks.find(x => x.kind === 'race');
   if (R.state === 'count'){
     const a0 = R.from.npc.a + R.from.angle; R.x = R.from.x + Math.cos(a0)*R.from.r; R.y = R.from.y + Math.sin(a0)*R.from.r; R.fa = a0 + Math.PI/2; R.mir = 1;
@@ -2832,7 +2856,7 @@ function stepRace(dt){
     R.trail.push({x:R.x, y:R.y}); if (R.trail.length > 18) R.trail.shift();
     if (Math.hypot(R.x - R.dest.x, R.y - R.dest.y) < R.dest.r + 24){
       R.state = 'landed'; R.t = 0; R.landRel = Math.atan2(R.y - R.dest.y, R.x - R.dest.x) - R.dest.angle;
-      if (t){ failJob(t, `${R.name} won the race`); }
+      if (t){ failJob(t, `${R.name} won the race`); raceFinale(false, R.dest, t); }
     }
     return;
   }
@@ -2840,7 +2864,7 @@ function stepRace(dt){
     // beaten: they finish the course anyway, then tip their hat
     steerAround(R, R.dest.x, R.dest.y, R.v, dt, [R.dest]); R.fa = Math.atan2(R.vy, R.vx); R.mir = Math.cos(R.fa) >= 0 ? 1 : -1;
     R.trail.push({x:R.x, y:R.y}); if (R.trail.length > 18) R.trail.shift();
-    if (Math.hypot(R.x - R.dest.x, R.y - R.dest.y) < R.dest.r + 24){ R.state = 'landed'; R.t = 0; R.landRel = Math.atan2(R.y - R.dest.y, R.x - R.dest.x) - R.dest.angle; R.won = true; }
+    if (Math.hypot(R.x - R.dest.x, R.y - R.dest.y) < R.dest.r + 24){ R.state = 'landed'; R.t = 0; R.landRel = Math.atan2(R.y - R.dest.y, R.x - R.dest.x) - R.dest.angle; R.won = true; if (R.sayWait){ R.sayWait = false; R.sayT = 3.5; sfx('talk'); } }
     R.t += dt; if (R.t > 25) G.rival = null;
     return;
   }
@@ -2975,10 +2999,11 @@ function stepHoles(dt){
     }
   }
 }
-// rustler drones: they don't shoot, they cut ropes
+// rustler drones: they don't shoot, they cut ropes. They turn up once a run is worth about 400 stars (was about 1,350)
+const DRONE_DIFF = 0.25;
 function stepDrones(dt){
   const P = G.player, live = G.state === 'playing';
-  if (live && diff() > 0.62 && !G.drones.length){
+  if (live && diff() > DRONE_DIFF && !G.drones.length){
     G.droneT -= dt;
     if (G.droneT <= 0){
       G.droneT = rand(45, 75);
@@ -3303,6 +3328,12 @@ function rivalTag(R){
   const txt = R.state === 'landed' && !R.won ? `${R.name}` : R.name, w = c.measureText(txt).width + 18;
   pill(c, p.x - w/2, p.y - 11, w, 22, 'rgba(20,14,22,0.8)', 'rgba(255,122,208,0.6)');
   c.fillStyle = '#ff9be0'; c.fillText(txt, p.x, p.y + 1);
+  if (R.sayT > 0 && R.say){
+    const a = Math.min(1, R.sayT/0.4); c.save(); c.globalAlpha = a;
+    c.font = `600 14px ${FONT}`; const sw = c.measureText(R.say).width + 20;
+    pill(c, p.x - sw/2, p.y - 44, sw, 26, 'rgba(246,236,214,0.95)', 'rgba(255,122,208,0.8)');
+    c.fillStyle = '#2a1a0c'; c.fillText(R.say, p.x, p.y - 30.5); c.restore();
+  }
 }
 // rustler drones: a hovering cutter with a red eye (upright pass)
 function drawDrone(o, p, s){
@@ -4169,6 +4200,7 @@ function drawParticles(){
   }
   c.globalAlpha = 1;
   for (const r of G.rings){
+    if (r.t < 0) continue;
     const u = r.t/r.max, rad = r.r0 + (r.r1 - r.r0)*(1 - (1 - u)*(1 - u));
     c.strokeStyle = `rgba(${r.col},${(1 - u)*0.9})`; c.lineWidth = 3*(1 - u) + 1;
     c.beginPath(); c.arc(r.x, r.y, rad, 0, TAU); c.stroke();
@@ -4464,6 +4496,21 @@ function drawHUD(){
     const w = Math.min(W - 24, c.measureText(G.pop.text).width + 34);
     pill(c, -w/2, -21, w, 42, 'rgba(20,14,22,0.86)', rgba(G.pop.color, 0.6));
     c.fillStyle = G.pop.color; c.fillText(G.pop.text, 0, 1, W - 44);
+    c.restore();
+  }
+  // race finish banner: a big western title that stamps in, then fades
+  if (G.banner && G.state !== 'title'){
+    const B = G.banner, u = B.t, a = u < 0.15 ? u/0.15 : u > 2.6 ? Math.max(0, 1 - (u - 2.6)/0.8) : 1;
+    const sc = u < 0.15 ? 1.6 - 4*u : u < 0.3 ? 1 + 0.06*Math.sin((u - 0.15)/0.15*Math.PI) : 1;
+    c.save(); c.globalAlpha = a; c.translate(W/2, H*0.36); c.scale(sc, sc);
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    const fs = Math.round(clamp(W*0.085, 26, 44));
+    c.font = `${fs}px ${WEST}`;
+    const w = Math.min(W - 16, c.measureText(B.title).width + 56), h = fs*2.6;
+    pill(c, -w/2, -h/2, w, h, 'rgba(20,14,22,0.9)', rgba(B.col, 0.8));
+    c.lineWidth = 5; c.strokeStyle = 'rgba(20,14,22,0.9)'; c.lineJoin = 'round';
+    c.strokeText(B.title, 0, -fs*0.32, W - 40); c.fillStyle = B.col; c.fillText(B.title, 0, -fs*0.32, W - 40);
+    c.font = `700 ${Math.round(fs*0.55)}px ${FONT}`; c.fillStyle = '#f6ecd6'; c.fillText(B.sub, 0, fs*0.62, W - 40);
     c.restore();
   }
   // first-run hints
