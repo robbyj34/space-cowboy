@@ -1059,23 +1059,18 @@ function updateTasks(dt){
     G.taskT.local -= dt;
     if (G.taskT.local <= 0){
       const r = Math.random();
-      if (r < 0.36) addTreasure(); else if (r < 0.7) addBounty(); else addStrayJob();
+      // no random runaway while a rancher already has you chasing one, so you know which cow is whose
+      const driving = G.tasks.some(t => t.kind === 'drive');
+      if (r < 0.36) addTreasure(); else if (r < 0.7 || driving) addBounty(); else addStrayJob();
     }
   }
-  // an alien's errand lapses once you roam too far from where it points; land there again and they'll ask again
-  for (const t of G.tasks.slice()){
-    if (!['fetch', 'return', 'drive', 'rescue', 'survey'].includes(t.kind)) continue;
-    const g = taskTarget(t);
-    if (Math.hypot(g.x - P.x, g.y - P.y) > ALIEN_DROP){
-      G.items = G.items.filter(x => x !== t.ent);
-      failJob(t, `Too far from ${t.who || t.alien}. Job dropped`);
-      if (P.carry === t) P.carry = G.tasks.find(x => x.kind === 'return') || null;
-    }
-  }
+  // jobs you took have a leash: stray too far and you get a warning, then a few seconds to turn back
+  leashJobs(dt);
   for (const t of G.tasks.slice()){
     if (!LOCAL_JOBS.includes(t.kind)) continue;
     const e = t.ent;
     if (Math.hypot(e.x - P.x, e.y - P.y) > JOB_DROP){
+      if (jobShown(t) || t.seen) popMsg(t.kind === 'stray' ? 'Lost track of the runaway steer' : t.kind === 'bounty' ? `${e.name || 'The outlaw'} got away` : 'Left the treasure behind', '#c9b8a0');
       G.tasks = G.tasks.filter(x => x !== t);
       G.items = G.items.filter(x => x !== e); G.outlaws = G.outlaws.filter(x => x !== e); G.strays = G.strays.filter(x => x !== e);
       G.taskT.local = rand(8, 14);
@@ -2265,6 +2260,10 @@ function makeNpc(rnd, m){
   return n;
 }
 const unrope = e => { if (e && 'roped' in e) e.roped = false; };
+// race, escort and survey each need your full attention, so only one of them at a time
+const FOCUS_JOBS = ['race', 'escort', 'survey'];
+const ROLE_JOB = {rancher:'drive', surveyor:'survey', crew:'rescue', rival:'race', coach:'escort'};
+const focusBusy = () => G.tasks.some(t => FOCUS_JOBS.includes(t.kind));
 const moonJobCount = () => G.tasks.filter(t => MOON_JOBS.includes(t.kind) && t.kind !== 'return').length + G.tasks.filter(t => t.kind === 'return').length;
 function spotNear(m, min, max){
   for (let i=0;i<24;i++){
@@ -2295,6 +2294,7 @@ function offerFor(m){
   }
   const n = m.npc;
   if (!n || n.done || G.tasks.some(t => t.npcMoon === m)) return null;
+  if (FOCUS_JOBS.includes(ROLE_JOB[n.role]) && G.tasks.some(t => FOCUS_JOBS.includes(t.kind))) return null;
   const base = {who:n.name, col:n.col};
   if (n.role === 'rancher'){
     const p = spotNear(m, 900, 1400); if (!p) return null;
@@ -2429,7 +2429,7 @@ function moonArrive(m){
     if (o) showOffer(m, o);
     else if (m.npc && !m.npc.away && m.npc.sayT <= 0){
       const n = m.npc, busy = G.tasks.some(t => t.npcMoon === m);
-      n.say = busy ? 'Get to it, partner!' : moonJobCount() >= 3 && !n.done ? 'Come back when your hands are free.' : NPC_HELLO[n.role]; n.sayT = 2.6; sfx('talk');
+      n.say = busy ? 'Get to it, partner!' : moonJobCount() >= 3 && !n.done ? 'Come back when your hands are free.' : !n.done && FOCUS_JOBS.includes(ROLE_JOB[n.role]) && focusBusy() ? 'Finish what you’re on, then come see me.' : NPC_HELLO[n.role]; n.sayT = 2.6; sfx('talk');
     }
   }
   if (m.npc && G.tut === 4 && !G.offer){ G.tut = 6; store.set('scf_tut2', 6); }
@@ -2437,17 +2437,66 @@ function moonArrive(m){
 }
 
 // ---------- jobs on the go ----------
-function jobPoint(t){
-  if (t.kind === 'return'){ const m = G.moons.find(mm => mm.id === t.moonId); return {x:t.mx, y:t.my, lift:m ? m.r : 70}; }
-  if ((t.kind === 'drive' || t.kind === 'rescue' || t.kind === 'stray') && t.dest && t.ent.towed) return {x:t.dest.x, y:t.dest.y, lift:t.dest.r};
-  if (t.kind === 'survey'){
-    const P = G.player; let best = null, bd = Infinity;
-    for (const m of t.moons) if (!m.beacon){ const d = Math.hypot(m.x - P.x, m.y - P.y); if (d < bd){ bd = d; best = m; } }
-    best = best || t.moons[0]; t.ent = best; return {x:best.x, y:best.y, lift:best.r};
+// where each job points: the main mark first, then faint 'later' marks (shown only when on screen)
+// carrying something big flips the main mark to where it goes, with its own drop-off icon
+const DROP_COL = '#7dffb0';
+function jobMarks(t){
+  const ent = t.ent, carried = ent && ent.towed;
+  const at = (o, icon, col, extra) => Object.assign({x:o.x, y:o.y, lift:0, icon, col}, extra || {});
+  const moonAt = (m, icon, col, extra) => Object.assign({x:m.x, y:m.y, lift:m.r, icon, col, moon:m}, extra || {});
+  if (t.kind === 'drive' || t.kind === 'stray'){
+    const pen = t.dest && moonAt(t.dest, 'pen', DROP_COL, {drop:true, tag:t.kind === 'drive' ? `${t.who}'s pen` : 'Pen'});
+    if (carried && pen) return [pen];
+    const cow = at(ent, t.kind, jobCol(t), {tag:t.kind === 'drive' ? `${t.who}'s steer` : ''});
+    return pen ? [cow, Object.assign(pen, {dim:true})] : [cow];
   }
-  if (t.kind === 'race') return {x:t.dest.x, y:t.dest.y, lift:t.dest.r};
-  if (t.kind === 'escort'){ const c = G.coach || t.ent; return {x:c.x, y:c.y, lift:0}; }
-  return {x:t.ent.x, y:t.ent.y, lift:0};
+  if (t.kind === 'rescue'){
+    const ship = moonAt(t.dest, 'ship', DROP_COL, {drop:true, tag:`${t.who}'s ship`});
+    if (carried) return [ship];
+    return [at(ent, 'rescue', jobCol(t)), Object.assign(ship, {dim:true})];
+  }
+  if (t.kind === 'survey'){
+    const P = G.player, left = t.moons.filter(m => !m.beacon);
+    left.sort((a, b) => Math.hypot(a.x - P.x, a.y - P.y) - Math.hypot(b.x - P.x, b.y - P.y));
+    const best = left[0] || t.moons[0]; t.ent = best;
+    return [moonAt(best, 'survey', jobCol(t)), ...left.slice(1).map(m => moonAt(m, 'survey', jobCol(t), {dim:true}))];
+  }
+  if (t.kind === 'race') return [moonAt(t.dest, 'race', jobCol(t), {drop:true})];
+  if (t.kind === 'escort'){ const c = G.coach || ent; return [at(c, 'escort', jobCol(t)), moonAt(t.dest, 'dest', DROP_COL, {dim:true, drop:true, tag:'Coach stop'})]; }
+  if (t.kind === 'return'){ const m = G.moons.find(mm => mm.id === t.moonId); return [{x:t.mx, y:t.my, lift:m ? m.r : 70, icon:'return', col:jobCol(t), drop:true, moon:m}]; }
+  return [at(ent, t.kind, jobCol(t))];
+}
+function jobPoint(t){ const k = jobMarks(t)[0]; return {x:k.x, y:k.y, lift:k.lift || 0}; }
+// how far each job you took can stretch before it's dropped (warning at 3/4 of it, then a short countdown)
+const LEASH = {fetch:4500, return:4500, drive:4500, rescue:4500, survey:4500, escort:2600, race:5200};
+const LEASH_GRACE = 5;
+function leashDist(t){
+  const P = G.player;
+  if (t.kind === 'escort'){ const c = G.coach || t.ent; return Math.hypot(c.x - P.x, c.y - P.y); }
+  if (t.kind === 'race' && G.rival) return Math.hypot(G.rival.x - P.x, G.rival.y - P.y);
+  const k = jobPoint(t); return Math.hypot(k.x - P.x, k.y - P.y);
+}
+const LEASH_FAIL = {escort:'You left the stagecoach behind', race:'You fell too far behind. Race lost'};
+function leashJobs(dt){
+  const P = G.player;
+  for (const t of G.tasks.slice()){
+    const L = LEASH[t.kind]; if (!L) continue;
+    const d = leashDist(t), who = t.who || t.alien;
+    if (d > L){
+      if (t.graceT === undefined){ t.graceT = LEASH_GRACE; popMsg(`Turn back or ${who}'s job is off!`, '#ff9b7a'); sfx('warn'); }
+      t.graceT -= dt;
+      if (t.graceT <= 0){
+        if (t.kind === 'escort'){ for (const o of G.outlaws) if (o.target === G.coach) o.target = null; G.coach = null; }
+        if (t.kind === 'fetch' || t.kind === 'return') G.items = G.items.filter(x => x !== t.ent);
+        failJob(t, LEASH_FAIL[t.kind] || `Too far from ${who}. Job dropped`);
+        if (P.carry === t) P.carry = G.tasks.find(x => x.kind === 'return') || null;
+      }
+    } else {
+      if (t.graceT !== undefined){ t.graceT = undefined; popMsg(`Back on ${who}'s job`, '#7dffb0'); }
+      if (d > L*0.75){ t.far = true; if (!t.warned){ t.warned = true; popMsg(`Getting far from ${who}'s job`, '#ffb36b'); sfx('tick'); } }
+      else { t.far = false; if (d < L*0.6) t.warned = false; }
+    }
+  }
 }
 function failJob(t, text){
   G.tasks = G.tasks.filter(x => x !== t);
@@ -2461,9 +2510,11 @@ function startTow(e){
   const P = G.player; let t = e.task;
   if (e.type === 'steer' && (!t || t.kind === 'stray') && !(t && t.dest)){
     // a runaway goes to the nearest moon with room for a pen; none in reach and you just keep the bounty
-    const near = findMoons(e, 0, 2600)[0];
+    // with a rancher waiting on a drive, every loose steer goes to that pen; otherwise the nearest moon gets one
+    const dv = G.tasks.find(x => x.kind === 'drive' && x.dest && Math.hypot(x.dest.x - e.x, x.dest.y - e.y) < 5000);
+    const near = dv ? {m:dv.dest} : findMoons(e, 0, 2600)[0];
     if (!near){ capture(e); return; }
-    near.m.ranch = true;
+    if (!dv) near.m.ranch = true;
     if (!t){ t = {kind:'stray', reward:25, ent:e}; e.task = t; e.owner = 'the ranch'; G.tasks.push(t); }
     t.dest = near.m;
   }
@@ -2477,7 +2528,14 @@ function startTow(e){
     else { t.label = t.kind === 'drive' ? `Tow it to ${t.who}'s pen` : 'Tow it to the ranch moon'; floater(e.x, e.y - 34, 'Roped! Tow it to the pen', '#ffe08a', 15); }
   }
 }
-function dropTow(){ const P = G.player; if (P.towed){ P.towed.e.towed = false; P.towed = null; } }
+function dropTow(){
+  const P = G.player; if (!P.towed) return;
+  const e = P.towed.e, t = e.task; e.towed = false; P.towed = null;
+  if (t && !G.tasks.includes(t)) return;
+  if (t && t.kind === 'drive') t.label = `Rope ${t.who}'s steer`;
+  else if (t && t.kind === 'stray') t.label = 'Rope the runaway steer';
+  else if (t && t.kind === 'rescue') t.label = 'Rescue the lost crewmate';
+}
 function stepTow(dt){
   const P = G.player, T = P.towed; if (!T) return;
   const e = T.e; if (e.dead){ P.towed = null; return; }
@@ -2563,7 +2621,6 @@ function stepRace(dt){
       R.state = 'landed'; R.t = 0; R.landRel = Math.atan2(R.y - R.dest.y, R.x - R.dest.x) - R.dest.angle;
       if (t){ failJob(t, `${R.name} won the race`); }
     }
-    if (t && Math.hypot(R.x - G.player.x, R.y - G.player.y) > 5200) failJob(t, 'You fell too far behind. Race lost');
     return;
   }
   if (R.state === 'lost'){
@@ -2605,7 +2662,6 @@ function stepCoach(dt){
     for (const o of G.outlaws) if (o.target === C) o.target = null;
     G.coach = null; failJob(t, 'The stagecoach was lost'); return;
   }
-  if (Math.hypot(C.x - P.x, C.y - P.y) > 2600){ for (const o of G.outlaws) if (o.target === C) o.target = null; G.coach = null; failJob(t, 'You left the stagecoach behind'); return; }
   if (Math.hypot(C.x - C.dest.x, C.y - C.dest.y) < C.dest.r + 52){
     C.parked = 3; C.vx = 0; C.vy = 0;
     for (const o of G.outlaws) if (o.target === C) o.target = null;
@@ -2742,8 +2798,7 @@ function stepDrones(dt){
       const e = P.towed.e, sx = e.x - P.x, sy = e.y - P.y, L2 = sx*sx + sy*sy || 1, u = clamp(((o.x - P.x)*sx + (o.y - P.y)*sy)/L2, 0, 1);
       if (Math.hypot(P.x + sx*u - o.x, P.y + sy*u - o.y) < 30){
         burst(P.x + sx*u, P.y + sy*u, '#ffe08a', 12, 140); floater(e.x, e.y - 30, 'Tow line cut!', '#ff9b7a', 15); sfx('snap');
-        const t = e.task; dropTow(); if (t && t.kind !== 'rescue') t.label = t.kind === 'drive' ? `Rope ${t.who}'s steer` : 'Rope the runaway steer';
-        if (t && t.kind === 'rescue') t.label = 'Rescue the lost crewmate';
+        dropTow();
         o.cool = 2.6;
       }
     }
@@ -2974,9 +3029,6 @@ function drawAstro(o, p, s, inR){
   glow(c, 0, -30, 40, '#9ff0ff', 0.3);
   c.scale(o.flip || 1, 1); drawSpaceman(c, '#ff9b4a', t, true, o.ph);
   c.restore();
-  if (!o.towed){
-    c.save(); c.translate(p.x, p.y - (54 + Math.sin(t*4)*3)*s); taskIcon(c, 'rescue', 0, 0, 20, '#9ff0ff'); c.restore();
-  }
   if (inR){ c.save(); c.setLineDash([7, 7]); c.lineDashOffset = -t*30; c.strokeStyle = 'rgba(255,230,170,0.75)'; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, 34*s, 0, TAU); c.stroke(); c.restore(); }
 }
 // the stagecoach on the road (upright pass)
@@ -3719,7 +3771,6 @@ function drawSteer(o, p, s, inR){
   c.scale(o.flip || 1, 1);
   if (SPR_OK){
     c.rotate(Math.sin(G.t*9 + o.ph)*0.04); sprW(c, 'steer', 58); c.restore();
-    if (o.task){ c.save(); c.translate(p.x, p.y - (40 + Math.sin(G.t*4)*3)*s); taskIcon(c, 'stray', 0, 0, 20, '#ffd166'); c.restore(); }
     if (inR){ c.save(); c.setLineDash([7, 7]); c.lineDashOffset = -G.t*30; c.strokeStyle = 'rgba(255,230,170,0.75)'; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, 34*s, 0, TAU); c.stroke(); c.restore(); }
     return;
   }
@@ -3743,10 +3794,6 @@ function drawSteer(o, p, s, inR){
   c.beginPath(); c.arc(18, -7, 12, 0, TAU); c.fill(); c.stroke();
   c.fillStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.ellipse(13, -13, 3, 1.6, -0.6, 0, TAU); c.fill();
   c.restore();
-  if (o.task){
-    c.save(); c.translate(p.x, p.y - (40 + Math.sin(G.t*4)*3)*s);
-    taskIcon(c, 'stray', 0, 0, 20, '#ffd166'); c.restore();
-  }
   if (inR){ c.save(); c.setLineDash([7, 7]); c.lineDashOffset = -G.t*30; c.strokeStyle = 'rgba(255,230,170,0.75)'; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, 34*s, 0, TAU); c.stroke(); c.restore(); }
 }
 function drawChest(p, s, ph){
@@ -3914,6 +3961,19 @@ function taskIcon(c, kind, x, y, sz, col){
     c.fillStyle = '#8b4a2b'; rrect(c, -9, -7, 18, 11, 2); c.fill(); c.stroke();
     c.fillStyle = '#ffe9b0'; c.fillRect(-5, -4, 4, 4); c.fillRect(1, -4, 4, 4);
     c.fillStyle = '#5a3418'; c.beginPath(); c.arc(-5, 6, 3, 0, TAU); c.arc(5, 6, 3, 0, TAU); c.fill(); c.stroke();
+  } else if (kind === 'pen'){
+    // a corral gate: where the steer goes
+    c.strokeStyle = R_OL; c.lineWidth = 4.2; c.lineCap = 'round';
+    c.beginPath(); for (const x of [-8, 0, 8]){ c.moveTo(x, 8); c.lineTo(x, -8); } c.moveTo(-10, -3); c.lineTo(10, -3); c.moveTo(-10, 4); c.lineTo(10, 4); c.stroke();
+    c.strokeStyle = '#c98a4e'; c.lineWidth = 2.2;
+    c.beginPath(); for (const x of [-8, 0, 8]){ c.moveTo(x, 8); c.lineTo(x, -8); } c.moveTo(-10, -3); c.lineTo(10, -3); c.moveTo(-10, 4); c.lineTo(10, 4); c.stroke();
+  } else if (kind === 'ship'){
+    c.fillStyle = '#e8e4f0'; c.beginPath(); c.moveTo(0, -11); c.quadraticCurveTo(7, -3, 5, 7); c.lineTo(-5, 7); c.quadraticCurveTo(-7, -3, 0, -11); c.closePath(); c.fill(); c.stroke();
+    c.fillStyle = '#ff9b4a'; c.beginPath(); c.moveTo(-5, 3); c.lineTo(-9, 9); c.lineTo(-4, 7); c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.moveTo(5, 3); c.lineTo(9, 9); c.lineTo(4, 7); c.closePath(); c.fill(); c.stroke();
+    c.fillStyle = '#9ff0ff'; c.beginPath(); c.arc(0, -2, 2.6, 0, TAU); c.fill(); c.stroke();
+  } else if (kind === 'dest'){
+    c.beginPath(); c.moveTo(-5, 10); c.lineTo(-5, -9); c.stroke();
+    c.fillStyle = col; c.beginPath(); c.moveTo(-5, -9); c.lineTo(8, -5); c.lineTo(-5, -1); c.closePath(); c.fill(); c.stroke();
   } else if (kind === 'fetch'){
     c.fillStyle = col; c.beginPath(); c.moveTo(0, -10); c.lineTo(6, -2); c.lineTo(3, 9); c.lineTo(-3, 9); c.lineTo(-6, -2); c.closePath(); c.fill(); c.stroke();
   } else {
@@ -3923,44 +3983,74 @@ function taskIcon(c, kind, x, y, sz, col){
   c.restore();
 }
 function taskTargetPoint(t){ return jobPoint(t); }
-const JOB_COL = {bounty:'#ff6b4a', rescue:'#9ff0ff', survey:'#9ff0ff', race:'#ff7ad0', escort:'#ffd166', drive:'#ffd166'};
+const JOB_COL = {bounty:'#ff6b4a', rescue:'#9ff0ff', survey:'#9ff0ff', race:'#ff7ad0', escort:'#ffd166', drive:'#ffb36b', stray:'#ffd166'};
 const jobCol = t => t.col || JOB_COL[t.kind] || '#ffd166';
 // edge markers stay below the job list, which grows with each job
 function shownJobs(){ return G.tasks.filter(jobShown); }
 function hudTop(){ return SAT + Math.max(92, 54 + 33*Math.min(4, shownJobs().length) + 22); }
 function drawTaskPointers(){
   const c = ctx, P = G.player, top = hudTop(), bot = H - 128, left = 30, right = W - 30;
+  const carrying = !!P.towed || !!P.carry;
+  const marks = [];
   for (const t of shownJobs()){
-    const tp = taskTargetPoint(t), p = sp(tp.x, tp.y), col = jobCol(t);
-    const d = Math.hypot(tp.x - P.x, tp.y - P.y);
-    if (p.x > left && p.x < right && p.y > top && p.y < bot){
-      // on screen: a bobbing marker over it
-      const lift = tp.lift*VIEW.s + 46 + Math.sin(G.t*4)*4;
-      const up = t.kind === 'return' ? {x:-VIEW.si*0 + 0, y:-1} : {x:0, y:-1};
-      const mx = p.x + up.x*lift, my = p.y + up.y*lift;
-      c.fillStyle = 'rgba(20,14,22,0.75)'; c.strokeStyle = rgba(col.length === 7 ? col : '#ffd166', 0.8); c.lineWidth = 2;
-      c.beginPath(); c.arc(mx, my, 15, 0, TAU); c.fill(); c.stroke();
-      c.beginPath(); c.moveTo(mx - 6, my + 14); c.lineTo(mx, my + 22); c.lineTo(mx + 6, my + 14); c.closePath(); c.fillStyle = col; c.fill();
-      taskIcon(c, t.kind, mx, my, 18, col);
-      continue;
+    const ms = jobMarks(t);
+    ms.forEach((k, i) => { k.t = t; k.main = i === 0; marks.push(k); });
+  }
+  // while you carry something, its drop-off is the one that matters; everything else steps back
+  const mine = carrying ? (P.towed ? P.towed.e.task : P.carry) : null;
+  for (const k of marks) k.quiet = carrying && k.t !== mine && !k.dim;
+  // faint and quiet marks first, so the one that matters sits on top
+  marks.sort((a, b) => (b.dim || b.quiet ? 1 : 0) - (a.dim || a.quiet ? 1 : 0));
+  for (const k of marks){
+    const t = k.t, p = sp(k.x, k.y), col = k.col || jobCol(t), d = Math.hypot(k.x - P.x, k.y - P.y);
+    const onScreen = p.x > left && p.x < right && p.y > top && p.y < bot;
+    c.save(); c.globalAlpha = k.dim ? 0.5 : k.quiet ? 0.45 : 1;
+    // a drop-off moon gets a slow dashed ring round it whenever any of it is in view, so the whole moon reads as the target
+    if (k.moon && k.drop && !k.dim && !k.quiet){
+      const rr = k.moon.r*VIEW.s + 22 + Math.sin(G.t*3)*3;
+      if (p.x > -rr && p.x < W + rr && p.y > -rr && p.y < H + rr){
+        c.save(); c.setLineDash([12, 10]); c.lineDashOffset = -G.t*24; c.strokeStyle = rgba(col, 0.75); c.lineWidth = 3;
+        c.beginPath(); c.arc(p.x, p.y, rr, 0, TAU); c.stroke(); c.restore();
+      }
+    }
+    if (k.dim && !onScreen){ c.restore(); continue; }
+    if (onScreen){
+      const R0 = k.dim ? 12 : 15, lift = k.lift*VIEW.s + (k.dim ? 34 : 46) + Math.sin(G.t*4 + (k.dim ? 1 : 0))*4;
+      const mx = p.x, my = p.y - lift;
+      c.fillStyle = 'rgba(20,14,22,0.78)'; c.strokeStyle = rgba(col.length === 7 ? col : '#ffd166', 0.85); c.lineWidth = k.drop ? 3 : 2;
+      if (k.drop){ c.beginPath(); for (let i=0;i<6;i++){ const a = i*TAU/6 - Math.PI/2; c.lineTo(mx + Math.cos(a)*R0*1.12, my + Math.sin(a)*R0*1.12); } c.closePath(); }
+      else { c.beginPath(); c.arc(mx, my, R0, 0, TAU); }
+      c.fill(); c.stroke();
+      c.beginPath(); c.moveTo(mx - 6, my + R0 - 1); c.lineTo(mx, my + R0 + 7); c.lineTo(mx + 6, my + R0 - 1); c.closePath(); c.fillStyle = col; c.fill();
+      taskIcon(c, k.icon, mx, my, k.dim ? 14 : 18, col);
+      if (k.tag && !k.quiet){
+        c.font = `700 ${k.dim ? 11 : 12}px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+        const tw = c.measureText(k.tag).width + 12; c.fillStyle = 'rgba(20,14,22,0.75)'; rrect(c, mx - tw/2, my - R0 - 22, tw, 17, 8.5); c.fill();
+        c.fillStyle = k.drop ? col : '#f6ecd6'; c.fillText(k.tag, mx, my - R0 - 13);
+      }
+      c.restore(); continue;
     }
     // off screen: an arrow on the edge pointing the way, with the distance
     const cx = W/2, cy = (top + bot)/2;
     let dx = p.x - cx, dy = p.y - cy;
     const kx = dx > 0 ? (right - cx)/dx : dx < 0 ? (left - cx)/dx : Infinity;
     const ky = dy > 0 ? (bot - cy)/dy : dy < 0 ? (top - cy)/dy : Infinity;
-    const k = Math.min(kx, ky), ax = cx + dx*k, ay = cy + dy*k, ang = Math.atan2(dy, dx);
-    const pulse = 1 + 0.06*Math.sin(G.t*5);
-    c.save(); c.translate(ax, ay);
+    const kk = Math.min(kx, ky), ax = cx + dx*kk, ay = cy + dy*kk, ang = Math.atan2(dy, dx);
+    const pulse = 1 + (k.drop ? 0.1 : 0.06)*Math.sin(G.t*5), R0 = k.quiet ? 14 : 17;
+    c.translate(ax, ay);
     c.save(); c.rotate(ang); c.fillStyle = col;
-    c.beginPath(); c.moveTo(27*pulse, 0); c.lineTo(17, -8); c.lineTo(17, 8); c.closePath(); c.fill(); c.restore();
-    c.fillStyle = 'rgba(20,14,22,0.82)'; c.strokeStyle = col; c.lineWidth = 2;
-    c.beginPath(); c.arc(0, 0, 17*pulse, 0, TAU); c.fill(); c.stroke();
-    taskIcon(c, t.kind, 0, 0, 20, col);
-    c.font = `700 12px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'top';
-    const lbl = `${fmt(d/10)} ly`, ty = ay > H/2 ? -36 : 21;
-    c.fillStyle = 'rgba(20,14,22,0.7)'; const tw = c.measureText(lbl).width + 10; rrect(c, -tw/2, ty, tw, 16, 8); c.fill();
-    c.fillStyle = '#f6ecd6'; c.fillText(lbl, 0, ty + 2);
+    c.beginPath(); c.moveTo((R0 + 10)*pulse, 0); c.lineTo(R0, -8); c.lineTo(R0, 8); c.closePath(); c.fill(); c.restore();
+    c.fillStyle = 'rgba(20,14,22,0.85)'; c.strokeStyle = col; c.lineWidth = k.drop ? 3 : 2;
+    if (k.drop){ c.beginPath(); for (let i=0;i<6;i++){ const a = i*TAU/6 - Math.PI/2; c.lineTo(Math.cos(a)*R0*1.12*pulse, Math.sin(a)*R0*1.12*pulse); } c.closePath(); }
+    else { c.beginPath(); c.arc(0, 0, R0*pulse, 0, TAU); }
+    c.fill(); c.stroke();
+    taskIcon(c, k.icon, 0, 0, k.quiet ? 16 : 20, col);
+    if (!k.quiet){
+      c.font = `700 12px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'top';
+      const lbl = `${fmt(d/10)} ly`, ty = ay > H/2 ? -38 : 23;
+      c.fillStyle = 'rgba(20,14,22,0.7)'; const tw = c.measureText(lbl).width + 10; rrect(c, -tw/2, ty, tw, 16, 8); c.fill();
+      c.fillStyle = k.drop ? col : '#f6ecd6'; c.fillText(lbl, 0, ty + 2);
+    }
     c.restore();
   }
 }
@@ -4087,13 +4177,13 @@ function drawHUD(){
     let y = 68;
     c.textAlign = 'left'; c.textBaseline = 'middle';
     for (const t of shownJobs().slice(0, 4)){
-      const col = jobCol(t), tp = taskTargetPoint(t), d = Math.hypot(tp.x - P.x, tp.y - P.y);
+      const mk = jobMarks(t)[0], col = mk.col || jobCol(t), d = Math.hypot(mk.x - P.x, mk.y - P.y);
       c.font = `600 14px ${FONT}`;
-      const lbl = t.label, dl = `${fmt(d/10)} ly`, w = c.measureText(lbl).width + c.measureText(dl).width + 50;
-      pill(c, 10, y - 14, Math.min(W*0.66, w), 28, 'rgba(20,14,22,0.7)');
-      taskIcon(c, t.kind, 25, y, 17, col);
+      const lbl = t.label, back = t.graceT !== undefined, dl = back ? `Turn back! ${Math.max(1, Math.ceil(t.graceT))}` : `${fmt(d/10)} ly`, w = c.measureText(lbl).width + c.measureText(dl).width + 50;
+      pill(c, 10, y - 14, Math.min(W*0.66, w), 28, 'rgba(20,14,22,0.7)', back ? 'rgba(255,122,92,0.8)' : undefined);
+      taskIcon(c, mk.icon, 25, y, 17, col);
       c.fillStyle = '#f6ecd6'; c.fillText(lbl, 40, y + 0.5);
-      c.fillStyle = 'rgba(246,236,214,0.55)'; c.fillText(dl, 46 + c.measureText(lbl).width, y + 0.5);
+      c.fillStyle = back ? (Math.sin(G.t*10) > 0 ? '#ff7a5c' : '#ffd0c0') : t.far ? '#ffb36b' : 'rgba(246,236,214,0.55)'; c.fillText(dl, 46 + c.measureText(lbl).width, y + 0.5);
       y += 33;
     }
     c.restore();
