@@ -491,7 +491,7 @@ function mixField(R, k){
 }
 
 // ---------- world constants ----------
-const CH = 1000, HOME_Y = 1500, HOME_R = 1400, HOLE_R = 44, HOLE_FIELD = 620, HOLE_CLEAR = 700;
+const CH = 1000, HOME_Y = 1500, HOME_R = 1400, HOLE_R = 44, HOLE_FIELD = 620, HOLE_CLEAR = 700, HOLE_RING = 600, HOLE_RING_N = 9;
 const SWING_GAIN = 120, FLICK = 45, BOOST_V = 740, BOOST_T = 1.1, TOW_L = 120, TOW_HOLD = 5, JUMP_CAP = Math.PI/2, HOOK_CLEAR = 220, RANGE = 285, LAUNCH = 640, JUMP = 430, WALK = 70, SMALL_WALK = 46, MAXV = 760, CRUISE = 520, SWING_MIN = 230, SWING_MAX = 620;
 const GUN = {speed:1500, life:0.42, cd:0.13, recoil:28, assist:0.3};
 const OUTLAW_NAMES = ['Cactus Jack','Dusty Dan','Comet Kate','Snake-Eye Sal','Rattler Reyes','Nova Nell','Six-Shot Sue','Big Iron Burke','Crater Cass','Red Rory'];
@@ -601,6 +601,13 @@ function genChunk(cx, cy){
       if (p && G.moons.every(m => Math.hypot(m.x - p.x, m.y - p.y) > m.field + HOLE_FIELD)){ h = {type:'hole', id:key + ':h', ch:key, x:p.x, y:p.y, r:HOLE_R, ph:rnd()*TAU, sparks:[]}; G.holes.push(h); }
     }
     G.holeMemo.set(key, h);
+  }
+  // a ring of escape hooks just inside the edge of a black hole's pull: if your line carries you in before
+  // you've seen it, there's always one in reach to swing clear, and a fun slingshot round the rim if you dare
+  const hole = G.holeMemo.get(key);
+  if (hole) for (let i=0;i<HOLE_RING_N;i++){
+    const a = hole.ph + i*TAU/HOLE_RING_N;
+    G.ropeables.push({type:'hook', ch:key, x:hole.x + Math.cos(a)*HOLE_RING, y:hole.y + Math.sin(a)*HOLE_RING, vx:0, vy:0, r:20, fixed:true, rot:a, pulse:0, ring:true});
   }
   // hooks: the bread and butter of getting around
   const hooks = [];
@@ -746,8 +753,11 @@ function orientTarget(){
   } else if (P.mode === 'tow' && P.rope){
     // riding a comet: face along its path, upright on screen, and never mirror mid-ride
     const e = P.rope.e, r = P.rope, ca = Math.atan2(e.vy, e.vx);
-    if (r.mir === undefined) r.mir = Math.abs(Math.cos(ca)) < 0.5 ? (P.mir >= 0 ? 1 : -1) : (Math.cos(ca) >= 0 ? 1 : -1);
-    return {fa:ca + (r.sw || 0)*0.5*r.mir, mir:r.mir};
+    const sa = ca + G.cam.rot; // judged on screen, so the rider sits upright however the view is turned
+    if (r.mir === undefined) r.mir = Math.abs(Math.cos(sa)) < 0.5 ? (P.mir >= 0 ? 1 : -1) : (Math.cos(sa) >= 0 ? 1 : -1);
+    // hang off the line like a water skier: the rope leaves the hand halfway between the rider's
+    // front and straight up, and runs straight back along the comet's trail
+    return {fa:ca + r.mir*Math.PI/4 + (r.sw || 0)*0.5*r.mir, mir:r.mir};
   } else if ((P.mode === 'rope' || P.mode === 'pull') && P.rope){
     const e = P.rope.e, dx = e.x - P.x, dy = e.y - P.y, d = Math.hypot(dx, dy) || 1;
     ux = dx/d; uy = dy/d;
@@ -1189,11 +1199,11 @@ function stepPlayer(dt){
     const e = P.rope.e, r = P.rope, cs = Math.hypot(e.vx, e.vy) || 1, bx = -e.vx/cs, by = -e.vy/cs;
     r.held = (r.held || 0) + dt;
     r.L = Math.max(TOW_L, r.L - 320*dt);
-    // ride dead centre in the comet's wake, the lane it has just cleared: the rider's body (not the
-    // hooves) sits on the comet's line, and the gentle sway only tilts you, it never moves you off the line
+    // ride in the comet's wake, the lane it has just cleared: the rope hand sits on the comet's line so the
+    // rope runs along the trail, and the gentle sway only tilts you, it never moves the rope off the line
     r.sw = Math.sin(r.held*1.9)*0.13*Math.min(1, r.held/0.8);
-    const u = upOf(P);
-    const tx = e.x + bx*r.L - u.x*19, ty = e.y + by*r.L - u.y*19, k = Math.min(1, 6*dt)/Math.max(dt, 1e-4);
+    const h = ropeHand();
+    const tx = e.x + bx*r.L - (h.x - P.x), ty = e.y + by*r.L - (h.y - P.y), k = Math.min(1, 6*dt)/Math.max(dt, 1e-4);
     P.vx = e.vx + (tx - P.x)*k; P.vy = e.vy + (ty - P.y)*k;
     if (r.held >= TOW_HOLD){
       floater(P.x, P.y - 40, 'Lost my grip!', '#ffe08a', 14);
@@ -1245,7 +1255,7 @@ function stepWorld(dt){
       const a = rand(0,TAU), sx = P.x + Math.cos(a)*1400, sy = P.y + Math.sin(a)*1400;
       const tx = P.x + rand(-300,300), ty = P.y + rand(-300,300), d = Math.hypot(tx - sx, ty - sy), s = rand(600, 680);
       const R = regionMix(sx, sy);
-      G.comets.push({type:'comet', x:sx, y:sy, vx:(tx - sx)/d*s, vy:(ty - sy)/d*s, r:16, age:0, id:rand(0,TAU), v:Math.random() < 0.5 ? 1 : 0, col:mixField(R, 'neb2'), pulse:0, dead:false, warned:true});
+      G.comets.push({type:'comet', x:sx, y:sy, vx:(tx - sx)/d*s, vy:(ty - sy)/d*s, r:19, age:0, id:rand(0,TAU), v:Math.random() < 0.5 ? 1 : 0, col:mixField(R, 'neb2'), pulse:0, dead:false, warned:true});
       sfx('comet');
     }
   }
@@ -1258,7 +1268,7 @@ function stepWorld(dt){
       if (P.rope && P.rope.e === c) letGo();
     }
     if (!c.dead) for (const h of G.hazards){
-      if (!h.gone && Math.hypot(h.x - c.x, h.y - c.y) < c.r + h.r + 50) destroyHazard(h, false, P.rope && P.rope.e === c ? 'comet' : 'quiet');
+      if (!h.gone && Math.hypot(h.x - c.x, h.y - c.y) < c.r + h.r + 75) destroyHazard(h, false, P.rope && P.rope.e === c ? 'comet' : 'quiet');
     }
     if (c.pulse > 0) c.pulse = Math.max(0, c.pulse - dt*2.2);
     if (c.age > 4 && Math.hypot(c.x - P.x, c.y - P.y) > 2600) c.dead = true;
@@ -1350,6 +1360,11 @@ function stepWorld(dt){
   }
 }
 // ---------- six-shooter ----------
+// the hand that holds the lasso
+function ropeHand(){
+  const P = G.player;
+  return SPR_OK ? cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, RIG_HAND.x, RIG_HAND.y, P.shrink) : cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, 7.9, -46.2, P.shrink);
+}
 function handPoint(){
   const P = G.player;
   if (!SPR_OK) return cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, 7.9, -40, P.shrink);
@@ -3751,10 +3766,6 @@ function drawAlien(c, al, t){
 const SCREEN_NOTES = [];
 function drawMoon(m){
   const c = ctx, pal = m.pal, r = m.r, t = G.t;
-  // gravity field: a faint ring shows how far the pull reaches
-  c.setLineDash([18, 22]); c.lineDashOffset = -t*12;
-  c.strokeStyle = rgba(pal.ring, m.home ? 0.05 : 0.09); c.lineWidth = 2/VIEW.s;
-  c.beginPath(); c.arc(m.x, m.y, m.field, 0, TAU); c.stroke(); c.setLineDash([]);
   // atmosphere
   const ag = c.createRadialGradient(m.x, m.y, r*0.92, m.x, m.y, r*(m.home ? 1.12 : 1.4));
   ag.addColorStop(0, rgba(pal.ring, 0.32 + m.pulse*0.25)); ag.addColorStop(1, rgba(pal.ring, 0));
@@ -3894,12 +3905,14 @@ function drawRedRock(h){
   c.restore();
 }
 function drawComet(e, inR){
-  const c = ctx, sp = Math.hypot(e.vx, e.vy) || 1, dx = -e.vx/sp, dy = -e.vy/sp, L = 150, col = rgbS(e.col);
+  // the tail fans out behind the head, wide enough to take in a rider hanging off the line
+  const c = ctx, sp = Math.hypot(e.vx, e.vy) || 1, dx = -e.vx/sp, dy = -e.vy/sp, L = 240, w0 = 24, w1 = 84, col = rgbS(e.col);
   const g = c.createLinearGradient(e.x, e.y, e.x + dx*L, e.y + dy*L);
-  g.addColorStop(0, rgbS(e.col, 0.85)); g.addColorStop(1, rgbS(e.col, 0));
-  c.fillStyle = g; c.beginPath(); c.moveTo(e.x - dy*14, e.y + dx*14); c.lineTo(e.x + dx*L, e.y + dy*L); c.lineTo(e.x + dy*14, e.y - dx*14); c.closePath(); c.fill();
-  glow(c, e.x, e.y, 46 + e.pulse*20, col, 0.9);
-  if (SPR_OK){ c.save(); c.translate(e.x, e.y); c.rotate(e.age*0.35 + (e.id || 0)); sprW(c, e.v ? 'comet1' : 'comet0', 38); c.restore(); }
+  g.addColorStop(0, rgbS(e.col, 0.85)); g.addColorStop(0.6, rgbS(e.col, 0.28)); g.addColorStop(1, rgbS(e.col, 0));
+  c.fillStyle = g; c.beginPath(); c.moveTo(e.x - dy*w0, e.y + dx*w0); c.lineTo(e.x + dx*L - dy*w1, e.y + dy*L + dx*w1); c.lineTo(e.x + dx*L + dy*w1, e.y + dy*L - dx*w1); c.lineTo(e.x + dy*w0, e.y - dx*w0); c.closePath(); c.fill();
+  c.fillStyle = rgbS(e.col, 0.5); c.beginPath(); c.moveTo(e.x - dy*9, e.y + dx*9); c.lineTo(e.x + dx*L*0.7, e.y + dy*L*0.7); c.lineTo(e.x + dy*9, e.y - dx*9); c.closePath(); c.fill();
+  glow(c, e.x, e.y, 54 + e.pulse*20, col, 0.9);
+  if (SPR_OK){ c.save(); c.translate(e.x, e.y); c.rotate(e.age*0.35 + (e.id || 0)); sprW(c, e.v ? 'comet1' : 'comet0', 46); c.restore(); }
   else {
   c.fillStyle = '#fff'; c.beginPath(); c.arc(e.x, e.y, 9, 0, TAU); c.fill();
   c.strokeStyle = '#ffd166'; c.lineWidth = 2.5; c.beginPath(); c.arc(e.x, e.y, 14, 0, TAU); c.stroke();
@@ -3910,9 +3923,9 @@ function drawComet(e, inR){
   if (P.mode === 'tow' && P.rope && P.rope.e === e){
     const left = Math.max(0, 1 - P.rope.held/TOW_HOLD), warn = left < 0.3;
     c.lineCap = 'round'; c.lineWidth = 4;
-    c.strokeStyle = 'rgba(10,7,16,0.55)'; c.beginPath(); c.arc(e.x, e.y, 30, 0, TAU); c.stroke();
+    c.strokeStyle = 'rgba(10,7,16,0.55)'; c.beginPath(); c.arc(e.x, e.y, 34, 0, TAU); c.stroke();
     c.strokeStyle = warn ? (Math.sin(G.t*20) > 0 ? '#ff6b4a' : '#ffd166') : '#ffe08a';
-    c.beginPath(); c.arc(e.x, e.y, 30, -Math.PI/2, -Math.PI/2 + TAU*left); c.stroke();
+    c.beginPath(); c.arc(e.x, e.y, 34, -Math.PI/2, -Math.PI/2 + TAU*left); c.stroke();
   }
 }
 
@@ -4048,7 +4061,7 @@ function drawPlayer(dt){
       c.beginPath(); c.moveTo(P.trail[i-1].x, P.trail[i-1].y); c.lineTo(P.trail[i].x, P.trail[i].y); c.stroke();
     }
   }
-  const hand = SPR_OK ? cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, RIG_HAND.x, RIG_HAND.y, P.shrink) : cowboyLocalToWorld(P.x, P.y, P.fa, P.mir, 7.9, -46.2, P.shrink);
+  const hand = ropeHand();
   // rope
   if (P.rope){
     const e = P.rope.e, k = P.rope.t;
@@ -4285,6 +4298,25 @@ function drawThreats(){
       c.restore(); c.globalAlpha = 1;
     }
   }
+  // a black hole whose deadly ring lies on your path gets the same warning, even before it's on screen
+  for (const h of G.holes){
+    const hr = HOLE_FIELD*0.62; let hitT = -1;
+    for (const q of pts) if (Math.hypot(q.x - h.x, q.y - h.y) < hr){ hitT = q.t; break; }
+    h.warn = hitT >= 0; if (!h.warn) continue;
+    const p = sp(h.x, h.y), urgent = hitT < 0.7, pulse = 0.6 + 0.4*Math.sin(G.t*(urgent ? 18 : 9));
+    if (p.x > left && p.x < right && p.y > top && p.y < bot){
+      c.strokeStyle = `rgba(255,80,60,${0.35 + 0.35*pulse})`; c.lineWidth = urgent ? 3.5 : 2.5;
+      c.beginPath(); c.arc(p.x, p.y, hr*VIEW.s + pulse*3, 0, TAU); c.stroke();
+    } else {
+      const cx = W/2, cy = (top + bot)/2, dx = p.x - cx, dy = p.y - cy;
+      const kx = dx > 0 ? (right - cx)/dx : dx < 0 ? (left - cx)/dx : Infinity, ky = dy > 0 ? (bot - cy)/dy : dy < 0 ? (top - cy)/dy : Infinity;
+      const k = Math.min(kx, ky), ax = cx + dx*k, ay = cy + dy*k;
+      c.save(); c.translate(ax, ay); c.rotate(Math.atan2(dy, dx));
+      c.globalAlpha = 0.55 + 0.45*pulse; c.fillStyle = '#b06cff';
+      c.beginPath(); c.moveTo(12, 0); c.lineTo(-9, -13); c.lineTo(-4, 0); c.lineTo(-9, 13); c.closePath(); c.fill();
+      c.restore(); c.globalAlpha = 1;
+    }
+  }
   // outlaw bullets on a collision course get a ring too
   for (const b of G.bullets){
     if (b.life <= 0) continue;
@@ -4432,10 +4464,6 @@ function render(dt){
   if (G.holes.length){ c.setTransform(DPR, 0, 0, DPR, 0, 0); for (const h of G.holes) if (visible(h.x, h.y, HOLE_R*5)) drawHole(h); worldTransform(); }
   drawStormBand();
   for (const w of G.props) if (visible(w.x, w.y, 120)) drawWreck(w);
-  if (live){
-    c.setLineDash([4, 10]); c.strokeStyle = 'rgba(255,236,190,0.13)'; c.lineWidth = 1.5/VIEW.s;
-    c.beginPath(); c.arc(b.x, b.y, RANGE, 0, TAU); c.stroke(); c.setLineDash([]);
-  }
   for (const h of G.hazards) if (visible(h.x, h.y, 60)){ (h.type === 'mine' ? drawMine : drawRedRock)(h); if (h.gold) drawGoldVeins(h); }
   for (const e of G.ropeables) if (visible(e.x, e.y, 60)) (e.type === 'hook' ? drawHook : drawDrift)(e, inR(e));
   for (const e of G.comets) if (visible(e.x, e.y, 180)) drawComet(e, inR(e));
