@@ -2392,25 +2392,7 @@ function moonArrive(m){
     if (m.alien){ m.alien.done = true; m.alien.say = ALIEN_THANKS[Math.floor(Math.random()*ALIEN_THANKS.length)]; m.alien.sayT = 3.5; sfx('talk'); }
     completeTask(ret, `${ret.alien} is over the moons!`); boardTick('fetch', 1);
   }
-  if (P.towed){
-    const e = P.towed.e, t = e.task;
-    if (t && t.dest === m){
-      dropTow(); G.strays = G.strays.filter(x => x !== e); e.dead = true;
-      burst(e.x, e.y, '#ffd166', 24, 160); G.rings.push({x:e.x, y:e.y, t:0, max:0.5, r0:10, r1:70, col:'255,209,102'});
-      if (t.kind === 'rescue'){
-        G.props = G.props.filter(p => p !== t.wreck);
-        completeTask(t, `${e.name} is safe!`); boardTick('rescue', 1);
-      } else {
-        G.caught++; if (m.npc) m.npc.penned++; else m.penned = (m.penned || 0) + 1;
-        completeTask(t, t.kind === 'drive' ? `${t.who}'s steer is home!` : e.owner === 'the ranch' ? 'Stray penned!' : `Penned ${e.owner}'s steer!`); boardTick('drive', 1);
-      }
-      if (m.npc && t.npcMoon === m){ m.npc.done = true; m.npc.say = 'Much obliged, partner!'; m.npc.sayT = 3; }
-    } else if (!t && e.type === 'steer' && (m.ranch || (m.npc && m.npc.role === 'rancher'))){
-      dropTow(); G.strays = G.strays.filter(x => x !== e); e.dead = true; G.caught++;
-      if (m.npc) m.npc.penned++; else m.penned = (m.penned || 0) + 1;
-      G.gold += 25; floater(m.x, m.y - m.r - 30, 'Stray penned +25', '#ffd166', 16); sfx('catch'); boardTick('drive', 1);
-    }
-  }
+  deliverTow(m);
   G.landed.add(m.id);
   const sv = G.tasks.find(t => t.kind === 'survey' && t.moons.includes(m) && !m.beacon);
   if (sv){
@@ -2505,6 +2487,30 @@ function failJob(t, text){
   if (t.npcMoon && t.npcMoon.npc) t.npcMoon.npc.away = false;
   popMsg(text, '#ff9b7a'); sfx('fail');
 }
+// a towed steer or crewmate is handed over at its own moon: when you land there, or when it touches that moon on the line
+function deliverTow(m){
+  const P = G.player; if (!P.towed) return false;
+  {
+    const e = P.towed.e, t = e.task;
+    if (t && t.dest === m){
+      dropTow(); G.strays = G.strays.filter(x => x !== e); e.dead = true;
+      burst(e.x, e.y, '#ffd166', 24, 160); G.rings.push({x:e.x, y:e.y, t:0, max:0.5, r0:10, r1:70, col:'255,209,102'});
+      if (t.kind === 'rescue'){
+        G.props = G.props.filter(p => p !== t.wreck);
+        completeTask(t, `${e.name} is safe!`); boardTick('rescue', 1);
+      } else {
+        G.caught++; if (m.npc) m.npc.penned++; else m.penned = (m.penned || 0) + 1;
+        completeTask(t, t.kind === 'drive' ? `${t.who}'s steer is home!` : e.owner === 'the ranch' ? 'Stray penned!' : `Penned ${e.owner}'s steer!`); boardTick('drive', 1);
+      }
+      if (m.npc && t.npcMoon === m){ m.npc.done = true; m.npc.say = 'Much obliged, partner!'; m.npc.sayT = 3; }
+    } else if (!t && e.type === 'steer' && (m.ranch || (m.npc && m.npc.role === 'rancher'))){
+      dropTow(); G.strays = G.strays.filter(x => x !== e); e.dead = true; G.caught++;
+      if (m.npc) m.npc.penned++; else m.penned = (m.penned || 0) + 1;
+      G.gold += 25; floater(m.x, m.y - m.r - 30, 'Stray penned +25', '#ffd166', 16); sfx('catch'); boardTick('drive', 1);
+    }
+  }
+  return !P.towed;
+}
 // big things you rope come along on a line behind you: steers, stranded crew
 function startTow(e){
   const P = G.player; let t = e.task;
@@ -2547,6 +2553,9 @@ function stepTow(dt){
     e.x = ax + nx*T.L; e.y = ay + ny*T.L;
     const vr = (e.vx - P.vx)*nx + (e.vy - P.vy)*ny; if (vr > 0){ e.vx -= nx*vr; e.vy -= ny*vr; }
   }
+  // swing it into its own moon and it's delivered; any other moon just bumps it off
+  const t = e.task, dm = t && t.dest;
+  if (dm && G.tasks.includes(t) && Math.hypot(e.x - dm.x, e.y - dm.y) < dm.r + e.r + 10){ deliverTow(dm); return; }
   const om = insideMoon(e.x, e.y, e.r + 6);
   if (om){ const a = Math.atan2(e.y - om.y, e.x - om.x); e.x = om.x + Math.cos(a)*(om.r + e.r + 6); e.y = om.y + Math.sin(a)*(om.r + e.r + 6); }
   if (Math.abs(e.vx) > 8) e.flip = e.vx > 0 ? 1 : -1;
