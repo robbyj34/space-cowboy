@@ -717,7 +717,7 @@ function newRun(){
   G = {state:'title', t:0, runT:0, seed:(Math.random()*1e9)|0, chunks:new Map(), moonMemo:new Map(), holeMemo:new Map(), holes:[], drones:[], props:[], storm:null, stormT:rand(70, 100), droneT:rand(40, 70), landed:new Set(), offer:null, coach:null, rival:null, boardCoins:0, boardMsg:[], moons:[], ropeables:[], hazards:[], coins:[], fuels:[],
        items:[], outlaws:[], strays:[], bullets:[], comets:[], particles:[], floaters:[], rings:[], taken:new Set(), doneAliens:new Set(), tasks:[],
        gold:0, coinsRun:0, ropes:0, tasksDone:0, caught:0, far:0, huntT:30, seen:new Set(), explored:0, cometT:rand(9,14),
-       cam:{x:0, y:0, z:1.12, rot:0}, shake:0, hitstop:0, banner:null, pop:null, regionIdx:0, taskT:{local:5, stray:14},
+       cam:{x:0, y:0, z:1.12, rot:0}, shake:0, hitstop:0, banner:null, pop:null, regionIdx:0, taskT:{local:5, stray:14}, bossT:rand(80, 110),
        deathCause:'', dieT:0, overShown:false, tut:store.get('scf_tut2', 0), tutT:0, flash:0, shoot:null,
        shots:[], fireCd:0, gunAim:null, muzzle:null, shotDown:0};
   const jc = $('jobCard'); if (jc) jc.classList.add('hidden');
@@ -803,11 +803,72 @@ function updateCamera(dt){
     // pull out further at speed, and further still when crossing the narrow width of a phone
     const hf = sp > 1 ? Math.abs(Math.cos(c.rot)*P.vx - Math.sin(c.rot)*P.vy)/sp : 0;
     tz = 1.0 - (0.3 + 0.12*hf)*smooth(150, 650, sp);
+    if (!title){ const f = frameFocus(tx, ty, tz, dt); tx = f.x; ty = f.y; tz = f.z; }
   }
   const k = 1 - Math.exp(-3.6*dt);
   c.x += (tx - c.x)*k; c.y += (ty - c.y)*k;
-  c.z += (tz - c.z)*(1 - Math.exp(-1.5*dt));
+  c.z += (tz - c.z)*(1 - Math.exp(-(tz < c.z ? 2.2 : 1.5)*dt));
   if (!title) keepInFrame();
+}
+// group framing: a nearby boss, outlaw, drone or job item pulls the camera part way toward it (pan first),
+// then zooms out only as far as needed to fit both, never past CAM_ZMIN so the rider stays a good size.
+// Things join the frame when close and leave a little further out, so it doesn't flicker at the edge.
+const CAM_ZMIN = 0.56, CAM_PX = 0.27, CAM_PU = 0.23, CAM_PD = 0.12, CAM_TX = 0.42, CAM_TY = 0.38;
+function camFocusList(){
+  const P = G.player, out = [];
+  const add = (e, enter, leave, w) => {
+    if (!e || e.dead) return; const d = Math.hypot(e.x - P.x, e.y - P.y);
+    if (d < (e.camIn ? leave : enter)){ e.camIn = true; out.push({e, d, w}); } else e.camIn = false;
+  };
+  for (const o of G.outlaws) add(o, o.kind === 'bounty' ? 900 : 620, o.kind === 'bounty' ? 1150 : 820, o.kind === 'bounty' ? 0 : 1);
+  for (const o of G.drones) add(o, 520, 720, 2);
+  for (const e of G.strays) if (e.task && !e.towed) add(e, 480, 650, 3);
+  for (const it of G.items) if (it.task) add(it, 480, 650, 3);
+  if (G.coach && G.coach.parked === undefined) add(G.coach, 600, 800, 2);
+  out.sort((a, b) => a.w - b.w || a.d - b.d);
+  return out.slice(0, 3);
+}
+// the widest camera position (along one screen axis) that still fits the rider's safe zone and every target
+function camAxis(ts, pref, s, pLo, pHi, tHalf){
+  let lo = -pLo/s, hi = pHi/s;
+  for (const t of ts){ lo = Math.max(lo, t - tHalf/s); hi = Math.min(hi, t + tHalf/s); }
+  return lo <= hi ? clamp(pref, lo, hi) : null;
+}
+// the framed view fades in and out over about half a second, so a target arriving or leaving never snaps the camera
+function frameFocus(tx, ty, tz, dt){
+  const P = G.player, c = G.cam, L = camFocusList();
+  const co = Math.cos(c.rot), si = Math.sin(c.rot);
+  c.f = c.f || 0; c.f += ((L.length ? 1 : 0) - c.f)*(1 - Math.exp(-3*dt));
+  if (L.length){
+    // the framed spot itself glides too, so a second outlaw joining or one swinging past doesn't tug the view
+    const r = frameRaw(L, tx, ty, tz, co, si), k = c.fx === undefined || c.f < 0.05 ? 1 : 1 - Math.exp(-4*dt);
+    c.fx = c.fx === undefined || k === 1 ? r.x : c.fx + (r.x - c.fx)*k; c.fy = c.fy === undefined || k === 1 ? r.y : c.fy + (r.y - c.fy)*k; c.fz = c.fz === undefined || k === 1 ? r.z : c.fz + (r.z - c.fz)*k;
+  }
+  if (c.f < 0.002 || c.fx === undefined) return {x:tx, y:ty, z:tz};
+  // blend in the rider's own frame (so the blend follows the rider, not a spot left behind)
+  const ldx = tx - P.x, ldy = ty - P.y, px = co*ldx - si*ldy, py = si*ldx + co*ldy, f = c.f;
+  const bx = px + (c.fx - px)*f, by = py + (c.fy - py)*f;
+  return {x:P.x + co*bx + si*by, y:P.y - si*bx + co*by, z:tz + (Math.min(tz, c.fz) - tz)*f};
+}
+function frameRaw(L, tx, ty, tz, co, si){
+  const P = G.player;
+  const xs = L.map(f => co*(f.e.x - P.x) - si*(f.e.y - P.y)), ys = L.map(f => si*(f.e.x - P.x) + co*(f.e.y - P.y));
+  const ldx = tx - P.x, ldy = ty - P.y, px = co*ldx - si*ldy, py = si*ldx + co*ldy;
+  const fit = s => { const x = camAxis(xs, px, s, W*CAM_PX, W*CAM_PX, W*CAM_TX), y = camAxis(ys, py, s, H*CAM_PD, H*CAM_PU, H*CAM_TY); return x === null || y === null ? null : {x, y}; };
+  // largest zoom (closest view) that fits, searched between the normal zoom and the floor
+  let zHi = tz, zLo = Math.min(tz, CAM_ZMIN), best = fit(BASE*zHi), z = zHi;
+  if (!best){
+    const fl = fit(BASE*zLo);
+    if (!fl){
+      // can't fit it all: zoom to the floor and lean as far toward the targets as the rider's safe zone allows
+      const s = BASE*zLo, mx = xs.reduce((a, b) => a + b, 0)/xs.length, my = ys.reduce((a, b) => a + b, 0)/ys.length;
+      best = {x:clamp(mx, -W*CAM_PX/s, W*CAM_PX/s), y:clamp(my, -H*CAM_PD/s, H*CAM_PU/s)}; z = zLo;
+    } else {
+      best = fl; z = zLo;
+      for (let i=0;i<12;i++){ const m = (zLo + zHi)/2, r = fit(BASE*m); if (r){ zLo = m; best = r; z = m; } else zHi = m; }
+    }
+  }
+  return {x:best.x, y:best.y, z};
 }
 // keep the cowboy out from under a thumb at the bottom and away from the side edges
 function keepInFrame(){
@@ -975,10 +1036,11 @@ function makeOutlaw(x, y, kind){
 function addBounty(){
   const p = placeFar(800, 1300), o = makeOutlaw(p.x, p.y, 'bounty');
   o.name = OUTLAW_NAMES[Math.floor(Math.random()*OUTLAW_NAMES.length)];
-  o.open = 0; o.dazed = 0; o.burstN = 0; o.burstGap = 0; o.fireT = rand(1.5, 2.2);
+  o.hp = o.max = BOSS_HP; o.dazed = 0; o.burstN = 0; o.burstGap = 0; o.fireT = rand(1.5, 2.2); o.r = 24;
+  G.bossT = rand(150, 220);
   const t = {kind:'bounty', label:`Showdown: ${o.name}`, reward:80 + Math.round(diff()*70), ent:o};
   o.task = t; G.outlaws.push(o); G.tasks.push(t);
-  popMsg(`Showdown: ${o.name} is out there`, '#ff9b7a'); sfx('newtask');
+  popMsg(`Showdown! ${o.name} rides in`, '#ff9b7a'); sfx('newtask'); addShake(3);
 }
 // runaway space steers: the thing you rope and reel in (they never shoot)
 const RANCHERS = ['Rosa Vance', 'Hank Holloway', 'Lucy Rhodes', 'Walt Barlow', 'June Calloway', 'Eli Mercer'];
@@ -1053,12 +1115,14 @@ function updateTasks(dt){
   }
   // one local job at a time, found near you; roam far enough away and it's dropped
   const P = G.player;
+  G.bossT -= dt;
   if (!G.tasks.some(t => LOCAL_JOBS.includes(t.kind))){
     G.taskT.local -= dt;
     if (G.taskT.local <= 0){
       const r = Math.random();
       // cows only come from ranchers now, so a loose one is always someone's
-      if (r < 0.5) addTreasure(); else addBounty();
+      // a showdown is a big event: one every few minutes at most, treasure the rest of the time
+      if (G.bossT <= 0 && G.runT > 60) addBounty(); else addTreasure();
     }
   }
   // jobs you took have a leash: stray too far and you get a warning, then a few seconds to turn back
@@ -1244,14 +1308,19 @@ function stepWorld(dt){
     if (o.roped || o.dazed > 0){ o.vx *= Math.exp(-2.5*dt); o.vy *= Math.exp(-2.5*dt); }
     else if (o.kind === 'bounty'){
       // the showdown: he circles you at a distance once you're close
-      if (live && d < 750){ const radial = d > 340 ? 1 : d < 260 ? -1 : 0; tx = dx/d*radial + (-dy/d)*o.side; ty = dy/d*radial + (dx/d)*o.side; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l; max = 175; }
+      // once he's on you he keeps up, so you don't have to hold still to fight him
+      if (live && d < 750) o.engaged = true; else if (d > 1500) o.engaged = false;
+      if (live && o.engaged){ const radial = d > 340 ? 1 : d < 260 ? -1 : 0, tw = d > 420 ? 0.2 : 1; tx = dx/d*radial + (-dy/d)*o.side*tw; ty = dy/d*radial + (dx/d)*o.side*tw; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+        const ps = Math.hypot(P.vx, P.vy); max = d > 380 ? Math.max(175, ps*1.05 + (d - 380)*0.6) : 175; }
       else { o.wt -= dt; if (o.wt <= 0){ o.wa = rand(0,TAU); o.wt = rand(2,5); } tx = Math.cos(o.wa); ty = Math.sin(o.wa); max = 70; }
     } else {
       const radial = d > 330 ? 1 : -0.7;
       tx = dx/d*radial + (-dy/d)*0.9*o.side; ty = dy/d*radial + (dx/d)*0.9*o.side;
       const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l; max = live ? 160 : 60;
     }
-    if (max){ const k = 1 - Math.exp(-1.6*dt); o.vx += (tx*max - o.vx)*k; o.vy += (ty*max - o.vy)*k; }
+    if (max){ const k = 1 - Math.exp(-(o.kind === 'bounty' && d < 460 ? 4.5 : 1.6)*dt); o.vx += (tx*max - o.vx)*k; o.vy += (ty*max - o.vy)*k; }
+    // the boss never rams you: up close he can't keep closing in on you faster than you're moving
+    if (o.kind === 'bounty' && d < 300 && !o.roped){ const ux = dx/d, uy = dy/d, rv = (o.vx - P.vx)*ux + (o.vy - P.vy)*uy, lim = d < 200 ? -60 : 40; if (rv > lim){ o.vx -= ux*(rv - lim); o.vy -= uy*(rv - lim); } }
     o.x += o.vx*dt; o.y += o.vy*dt;
     if (!o.roped) keepClear(o);
     const om = insideMoon(o.x, o.y, o.r + 12);
@@ -2640,34 +2709,32 @@ function captureBoss(o){
   boardTick('outlaws', 1); boardTick('showdown', 1);
   if (o.task) completeTask(o.task, `Roped ${o.name}!`);
 }
-// the showdown: the boss circles you, fires a burst, and his shield drops for a moment after each one
+// the showdown: the boss circles you and fires bursts; shoot his health bar down, then rope him while he's dazed
+const BOSS_HP = 20;
 function stepBoss(o, dt, d, dx, dy, live){
-  if (o.open > 0) o.open -= dt;
-  if (o.dazed > 0){ if (!o.roped) o.dazed -= dt; if (o.dazed <= 0){ o.hp = 1; o.open = 0; popMsg(`${o.name} shook it off!`, '#ff9b7a'); } return; }
+  if (o.dazed > 0){ if (!o.roped) o.dazed -= dt; if (o.dazed <= 0){ o.hp = Math.ceil(o.max*0.3); popMsg(`${o.name} shook it off!`, '#ff9b7a'); } return; }
   if (!live || d > 720) return;
   if (o.burstN > 0){
     o.burstGap -= dt;
     if (o.burstGap <= 0){
       o.burstN--; o.burstGap = 0.2; const bs = 270 + diff()*70, sp = rand(-0.12, 0.12), ca = Math.cos(sp), sa = Math.sin(sp), ux = dx/d, uy = dy/d;
       G.bullets.push({x:o.x + ux*30, y:o.y + uy*30, vx:(ux*ca - uy*sa)*bs + o.vx*0.3, vy:(uy*ca + ux*sa)*bs + o.vy*0.3, life:4, r:8}); sfx('pew');
-      if (o.burstN === 0){ o.open = 1.7; o.fireT = rand(2.3, 3.1)*(1 - 0.25*diff()); }
+      if (o.burstN === 0) o.fireT = rand(2.3, 3.1)*(1 - 0.25*diff());
     }
     return;
   }
   o.fireT -= dt;
-  if (o.fireT <= 0 && onScreen(o.x, o.y, -20)){ o.burstN = 3; o.burstGap = 0; }
+  // past half health he gets mad: longer bursts
+  if (o.fireT <= 0 && onScreen(o.x, o.y, -20)){ o.burstN = o.hp <= o.max/2 ? 5 : 3; o.burstGap = 0; }
 }
 function bossHit(o, s){
-  if (o.dazed > 0 || !(o.open > 0)){
-    burst(s.x, s.y, '#9fe8ff', 7, 110); sfx('alive');
-    if (!(o.dazed > 0) && (G.t - (o.shieldMsg || -9)) > 1.6){ o.shieldMsg = G.t; floater(o.x, o.y - 46, 'Shield’s up! Wait for the burst', '#9fe8ff', 14); }
-    return;
-  }
-  o.hp--; o.open = 0; o.pulse = 1; burst(s.x, s.y, '#ffe08a', 10, 130); sfx('crack'); addShake(2);
+  if (o.dazed > 0) return;
+  const half = o.hp > o.max/2;
+  o.hp--; o.pulse = 1; burst(s.x, s.y, '#ffe08a', 8, 120); sfx('crack'); addShake(1.2);
   if (o.hp <= 0){
-    o.dazed = 7; o.vx *= 0.3; o.vy *= 0.3;
-    popMsg(`${o.name} is dazed! Rope ’em!`, '#ffe08a'); sfx('boom'); addShake(4);
-  } else floater(o.x, o.y - 46, `Hit! ${o.hp} more`, '#ffe08a', 15);
+    o.dazed = 7; o.vx *= 0.3; o.vy *= 0.3; o.burstN = 0;
+    popMsg(`${o.name} is dazed! Rope ’em!`, '#ffe08a'); sfx('boom'); addShake(5);
+  } else if (half && o.hp <= o.max/2) popMsg(`${o.name} is mad now!`, '#ff9b7a');
 }
 // the race: your rival flies straight at the far moon, steering round anything in the way
 function steerAround(o, tx, ty, V, dt, skip){
@@ -3214,7 +3281,7 @@ function drawOutlawExtras(c, o, t){
     c.fillStyle = OL; c.beginPath(); c.arc(-1.8, 1.5, 1.3, 0, TAU); c.arc(1.8, 1.5, 1.3, 0, TAU); c.fill();
   }
 }
-// the showdown boss's shield, and his dazed stars
+// the showdown boss's dazed stars, and a hot glow once he's past half health
 function drawBossFx(c, o, s, t){
   if (o.dazed > 0){
     for (let i=0;i<3;i++){
@@ -3223,21 +3290,17 @@ function drawBossFx(c, o, s, t){
     }
     return;
   }
-  const open = o.open > 0, k = open ? Math.min(1, o.open/0.25) : 0;
-  c.save(); c.globalCompositeOperation = 'lighter';
-  if (!open){
-    const g = c.createRadialGradient(0, 0, 30, 0, 0, 50);
-    g.addColorStop(0, 'rgba(120,220,255,0)'); g.addColorStop(0.8, `rgba(120,220,255,${0.32 + 0.1*Math.sin(t*6)})`); g.addColorStop(1, 'rgba(120,220,255,0)');
-    c.fillStyle = g; c.beginPath(); c.arc(0, 0, 50, 0, TAU); c.fill();
-    c.strokeStyle = 'rgba(180,240,255,0.7)'; c.lineWidth = 2; c.beginPath();
-    for (let i=0;i<6;i++){ const a = i*TAU/6 + t*0.6; c.moveTo(Math.cos(a)*44, Math.sin(a)*44); c.lineTo(Math.cos(a + TAU/6)*44, Math.sin(a + TAU/6)*44); }
-    c.stroke();
-  } else {
-    // shield down: a broken flicker and a target ring that says now
-    c.strokeStyle = `rgba(255,224,138,${0.5 + 0.4*Math.sin(t*20)})`; c.lineWidth = 3;
-    c.setLineDash([6, 8]); c.lineDashOffset = -t*40; c.beginPath(); c.arc(0, 0, 40 + 6*k, 0, TAU); c.stroke(); c.setLineDash([]);
-  }
-  c.restore();
+  // past half health he runs hot
+  if (o.hp <= o.max/2){ c.save(); c.globalCompositeOperation = 'lighter'; glow(c, 0, 4, 52, '#ff5a3c', 0.28 + 0.12*Math.sin(t*8)); c.restore(); }
+}
+// the boss's health bar, just under his saucer (the job marker already sits above him)
+function drawBossBar(o, p, s){
+  const c = ctx, y0 = p.y + 34*s;
+  const w = Math.max(64, 86*s), h = 9, x = p.x - w/2, dz = o.dazed > 0, k = dz ? clamp(o.dazed/7, 0, 1) : clamp(o.hp/(o.max || 1), 0, 1);
+  c.fillStyle = 'rgba(20,14,22,0.85)'; rrect(c, x - 2, y0 - 2, w + 4, h + 4, 6); c.fill();
+  c.strokeStyle = 'rgba(255,209,102,0.55)'; c.lineWidth = 1.5; rrect(c, x - 2, y0 - 2, w + 4, h + 4, 6); c.stroke();
+  if (k > 0){ c.fillStyle = dz ? '#9ff0ff' : o.pulse > 0.5 ? '#ffffff' : k <= 0.5 ? '#ff6b4a' : '#ffd166'; rrect(c, x, y0, Math.max(h, w*k), h, 4.5); c.fill(); }
+  if (o.dazed > 0){ c.font = `12px ${WEST}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#ffe08a'; c.fillText('Rope him!', p.x, y0 + h + 12); }
 }
 // rock storms: the band itself shows as a drifting haze; an edge warning points where it's coming from
 function drawStormBand(){
@@ -3852,11 +3915,7 @@ function drawOutlaw(o, p, s, inR){
     if (look) drawOutlawExtras(c, o, G.t);
     if (o.kind === 'bounty') drawBossFx(c, o, s, G.t);
     c.restore();
-    if (o.kind === 'bounty'){
-      c.save(); c.translate(p.x, p.y - (40 + Math.sin(G.t*4)*3)*s);
-      c.fillStyle = '#a8321c'; c.strokeStyle = '#ffd166'; c.lineWidth = 2;
-      starPath(c, 10, 4.5); c.fill(); c.stroke(); c.restore();
-    }
+    if (o.kind === 'bounty') drawBossBar(o, p, s);
     return;
   }
   // dome and rider hat
@@ -3873,11 +3932,7 @@ function drawOutlaw(o, p, s, inR){
   if (look) drawOutlawExtras(c, o, G.t);
   if (o.kind === 'bounty') drawBossFx(c, o, s, G.t);
   c.restore();
-  if (o.kind === 'bounty'){
-    c.save(); c.translate(p.x, p.y - (40 + Math.sin(G.t*4)*3)*s);
-    c.fillStyle = '#a8321c'; c.strokeStyle = '#ffd166'; c.lineWidth = 2;
-    starPath(c, 10, 4.5); c.fill(); c.stroke(); c.restore();
-  }
+  if (o.kind === 'bounty') drawBossBar(o, p, s);
 }
 // a runaway steer in a bubble helmet: rope it and reel it in
 function drawSteer(o, p, s, inR){
