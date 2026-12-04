@@ -1406,9 +1406,13 @@ function fire(sx, sy, tgt){
   if (tgt){ const t = Math.hypot(tgt.x - h.x, tgt.y - h.y)/GUN.speed; ax = tgt.x + (tgt.vx || 0)*t - h.x; ay = tgt.y + (tgt.vy || 0)*t - h.y; }
   // swing the gun arm onto the shot, then fire from the muzzle along the same line
   G.gunAim = {wa:Math.atan2(ay, ax), t:0};
-  const mz = muzzlePoint(), aimX = h.x + ax - mz.x, aimY = h.y + ay - mz.y, md = Math.hypot(aimX, aimY), far = md > 60;
+  // standing on a moon the gun can still be swinging up out of the ground, so never fire from inside the moon
+  let mz = muzzlePoint(); if (insideMoon(mz.x, mz.y, 2)) mz = P.mode === 'moon' ? {x:P.x + Math.cos(P.theta)*30, y:P.y + Math.sin(P.theta)*30} : {x:h.x, y:h.y};
+  const aimX = h.x + ax - mz.x, aimY = h.y + ay - mz.y, md = Math.hypot(aimX, aimY), far = md > 60;
   const d = far ? md : (Math.hypot(ax, ay) || 1), dx = (far ? aimX : ax)/d, dy = (far ? aimY : ay)/d;
-  G.shots.push({x:mz.x, y:mz.y, px:mz.x, py:mz.y, vx:dx*GUN.speed, vy:dy*GUN.speed, life:GUN.life});
+  // a shot at a target in range always carries far enough to reach it, even when the muzzle sits a bit behind the hand
+  const life = tgt ? Math.min(GUN.life*1.25, Math.max(GUN.life, Math.hypot(tgt.x - mz.x, tgt.y - mz.y)/GUN.speed + 0.06)) : GUN.life;
+  G.shots.push({x:mz.x, y:mz.y, px:mz.x, py:mz.y, vx:dx*GUN.speed, vy:dy*GUN.speed, life});
   G.fireCd = GUN.cd;
   if (P.mode === 'fly'){ P.vx -= dx*GUN.recoil; P.vy -= dy*GUN.recoil; }
   G.muzzle = {x:mz.x, y:mz.y, dx, dy, t:0.07};
@@ -1648,6 +1652,12 @@ function tooFar(e){
   G.fizzle = {t:0, x:b.x, y:b.y, dx:dx/d, dy:dy/d}; sfx('miss');
 }
 function moonTap(sx, sy){
+  // a race start: you stay put on the moon until the countdown says go
+  const P0 = G.player, R0 = G.rival;
+  if (R0 && R0.state === 'count' && P0.moon === R0.from){
+    if (!(G.holdT > G.t - 0.8)){ G.holdT = G.t; floater(P0.x, P0.y - 50, 'Wait for Go!', '#ffe08a', 15); }
+    return 'tap';
+  }
   const P = G.player, m = P.moon, s = camScale(), h = handPoint(), n = {x:Math.cos(P.theta), y:Math.sin(P.theta)};
   // only a direct tap counts, and only on something you could actually hit or reach
   let sh = null;
@@ -1667,7 +1677,7 @@ function moonTap(sx, sy){
     if ((e.x - m.x)*n.x + (e.y - m.y)*n.y < m.r + 6) continue;
     if (!rt || ds < rt.ds) rt = {e, ds};
   }
-  if (rt){ attach(rt.e); return rt.e.fixed || rt.e.type === 'comet' ? 'rope' : 'tap'; }
+  if (rt){ attach(rt.e); return rt.e.fixed || rt.e.type === 'comet' || rt.e.type === 'outlaw' ? 'rope' : 'tap'; }
   jumpToward(sx, sy); return 'tap';
 }
 function tapAt(sx, sy){
@@ -1697,7 +1707,12 @@ function ptrUp(e){
   ptrs.delete(e.pointerId);
   if (!G || e.pointerId !== ropePtr) return;
   ropePtr = null;
-  if (G.state === 'playing'){ const m = G.player.mode; if (m === 'rope' || m === 'pull' || m === 'tow') letGo(); }
+  if (G.state === 'playing'){
+    const P = G.player, m = P.mode;
+    if (m === 'rope' || m === 'pull' || m === 'tow') letGo();
+    // a boss has to be held on the line all the way in: let go early and he slips loose, still dazed
+    else if (P.towed && P.towed.boss){ const o = P.towed.e; dropTow(); floater(o.x, o.y - 40, 'Hold on to reel ’em in!', '#ffe08a', 14); sfx('snap'); }
+  }
 }
 window.addEventListener('pointerup', ptrUp);
 window.addEventListener('pointercancel', ptrUp);
@@ -2396,6 +2411,30 @@ function findMoons(from, min, max){
   return G.moons.filter(o => !o.home && o !== from && G.holes.every(h => Math.hypot(h.x - o.x, h.y - o.y) > HOLE_FIELD))
     .map(o => ({m:o, d:Math.hypot(o.x - from.x, o.y - from.y)})).filter(o => o.d >= min && o.d <= max).sort((a, b) => a.d - b.d);
 }
+// a race wants a long course: the finish moon sits well beyond what's loaded, so we plant it in a patch
+// you haven't got near yet (or use the moon that patch already remembers), clear of black holes
+const RACE_D = [4300, 5600];
+function raceFinish(from){
+  const a0 = rand(0, TAU);
+  for (let i=0;i<12;i++){
+    const a = a0 + i*TAU/12, d = rand(RACE_D[0], RACE_D[1]), x = from.x + Math.cos(a)*d, y = from.y + Math.sin(a)*d;
+    if (Math.hypot(x, y - HOME_Y) < HOME_R + 900) continue;
+    const cx = Math.floor(x/CH), cy = Math.floor(y/CH), key = cx + ',' + cy;
+    if (G.chunks.has(key)) continue;
+    let near = false;
+    for (let dx=-1; dx<=1; dx++) for (let dy=-1; dy<=1; dy++){ const h = G.holeMemo.get((cx+dx) + ',' + (cy+dy)); if (h) near = true; }
+    if (near) continue;
+    const memo = G.moonMemo.get(key);
+    if (memo){ const dd = Math.hypot(memo.x - from.x, memo.y - from.y); if (dd >= RACE_D[0] - 400 && dd <= RACE_D[1] + 400) return memo; continue; }
+    const mx = cx*CH + CH/2, my = cy*CH + CH/2, rnd = mulberry((Math.random()*4294967295) >>> 0), r = 70 + rnd()*40;
+    const fm = makeMoon(mx, my, r, GAL[regionMix(mx, my).dom], rnd, key + ':m', key);
+    fm.vesc = moonVesc(fm); G.moonMemo.set(key, fm);
+    // no black hole may turn up next to the finish line later
+    for (let dx=-1; dx<=1; dx++) for (let dy=-1; dy<=1; dy++){ const k = (cx+dx) + ',' + (cy+dy); if (!G.holeMemo.has(k)) G.holeMemo.set(k, null); }
+    return fm;
+  }
+  return null;
+}
 const payFor = (lo, hi) => Math.round(rand(lo, hi) + diff()*40);
 
 // what a moon's local has to offer when you land; null when there's nothing to take
@@ -2456,9 +2495,9 @@ function offerFor(m){
   if (n.role === 'rival' || n.role === 'coach'){
     if (n.role === 'rival' && G.rival) return null;
     if (n.role === 'coach' && G.coach) return null;
-    let ds = findMoons(m, 1700, 2700); if (!ds.length) ds = findMoons(m, 1300, 3400); if (!ds.length) return null;
-    const dest = ds[0].m;
-    if (n.role === 'rival') return Object.assign(base, {kind:'race', title:'Race to the far moon', text:'Bet you can’t beat me to that moon over yonder. First one to land wins!', pay:payFor(100, 130), x:dest.x, y:dest.y,
+    let dest = n.role === 'rival' ? raceFinish(m) : null;
+    if (!dest){ let ds = findMoons(m, 1700, 2700); if (!ds.length) ds = findMoons(m, 1300, 3400); if (!ds.length) return null; dest = ds[0].m; }
+    if (n.role === 'rival') return Object.assign(base, {kind:'race', title:'Race to the far moon', text:'Bet you can’t beat me to that moon over yonder. First one to land wins!', pay:payFor(150, 190), x:dest.x, y:dest.y,
       start(o){
         const a = n.a + m.angle, R = {x:m.x + Math.cos(a)*m.r, y:m.y + Math.sin(a)*m.r, vx:0, vy:0, fa:a + Math.PI/2, mir:1, outfit:n.outfit, name:n.name, from:m, dest, state:'count', t:3.2, v:290 + diff()*90, trail:[]};
         G.rival = R; n.away = true;
@@ -2589,7 +2628,7 @@ function driveLabel(t){
   return t.total > 1 ? `Round up ${t.who}'s steers (${t.home} of ${t.total} home)` : `Rope ${t.who}'s steer`;
 }
 // how far each job you took can stretch before it's dropped (warning at 3/4 of it, then a short countdown)
-const LEASH = {fetch:4500, return:4500, drive:4500, rescue:4500, survey:4500, escort:2600, race:5200};
+const LEASH = {fetch:4500, return:4500, drive:4500, rescue:4500, survey:4500, escort:2600, race:6500};
 const LEASH_GRACE = 5;
 function leashDist(t){
   const P = G.player;
@@ -2686,7 +2725,7 @@ function startTow(e){
     else { t.label = t.kind === 'drive' ? (t.cows ? driveLabel(t) : `Tow it to ${t.who}'s pen`) : 'Tow it to the ranch moon'; floater(e.x, e.y - 34, 'Roped! Tow it to the pen', '#ffe08a', 15); }
   }
 }
-const REEL_V = 760;
+const REEL_V = 760, BOSS_REEL_V = 420; // the boss fights the line, so you hold on longer
 // a dazed showdown boss gets reeled in to you; once he's at your side he's caught
 function reelBoss(o){
   const P = G.player; if (P.towed) dropTow();
@@ -2707,7 +2746,7 @@ function stepTow(dt){
   const P = G.player, T = P.towed; if (!T) return;
   const e = T.e; if (e.dead){ P.towed = null; return; }
   if (T.reel){
-    T.L = Math.max(T.boss ? 46 : 105, T.L - REEL_V*dt);
+    T.L = Math.max(T.boss ? 46 : 105, T.L - (T.boss ? BOSS_REEL_V : REEL_V)*dt);
     if (T.boss && Math.hypot(e.x - P.x, e.y - P.y) < e.r + 40){ P.towed = null; e.towed = false; captureBoss(e); return; }
     if (!T.boss && T.L <= 105) T.reel = false;
   }
